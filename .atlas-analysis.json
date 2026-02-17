@@ -1,0 +1,120 @@
+{
+  "projectType": "ai-ml",
+  "projectName": "nanoGPT",
+  "projectDescription": "The simplest, fastest repository for training and finetuning medium-sized GPT models.",
+  "theme": "aspen",
+  "primaryColor": "#FF6B35",
+  "lightColor": "#FFB399",
+  "darkColor": "#CC4422",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Getting Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Training",
+            "pages": [
+              "training/overview",
+              "training/character-level",
+              "training/gpt2-reproduction",
+              "training/distributed-training",
+              "training/configuration"
+            ]
+          },
+          {
+            "group": "Finetuning",
+            "pages": [
+              "finetuning/overview",
+              "finetuning/shakespeare-example",
+              "finetuning/custom-datasets"
+            ]
+          },
+          {
+            "group": "Inference",
+            "pages": [
+              "inference/sampling",
+              "inference/generation-parameters"
+            ]
+          },
+          {
+            "group": "Data Preparation",
+            "pages": [
+              "data/overview",
+              "data/tokenization",
+              "data/custom-datasets"
+            ]
+          },
+          {
+            "group": "Advanced",
+            "pages": [
+              "advanced/model-architecture",
+              "advanced/performance-optimization",
+              "advanced/benchmarking",
+              "advanced/scaling-laws"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Core Components",
+            "pages": [
+              "api/gpt-model",
+              "api/gpt-config",
+              "api/model-components"
+            ]
+          },
+          {
+            "group": "Scripts",
+            "pages": [
+              "api/train",
+              "api/sample",
+              "api/bench"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "api/config-files"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Simple GPT-2 implementation in ~300 lines",
+    "Character-level and BPE tokenization support",
+    "Single-GPU and distributed training with DDP",
+    "Pretrained GPT-2 checkpoint loading",
+    "Finetuning on custom datasets",
+    "PyTorch 2.0 compilation support",
+    "Flash Attention for efficient training",
+    "Model benchmarking and profiling tools"
+  ],
+  "publicApiSurface": [
+    "GPT - Main transformer language model class",
+    "GPTConfig - Model configuration dataclass",
+    "CausalSelfAttention - Multi-head attention module",
+    "MLP - Feed-forward network module",
+    "Block - Transformer block (attention + MLP)",
+    "LayerNorm - Layer normalization with optional bias",
+    "train.py - Main training script",
+    "sample.py - Text generation script",
+    "bench.py - Model benchmarking script",
+    "GPT.from_pretrained() - Load pretrained GPT-2 weights",
+    "GPT.generate() - Autoregressive text generation",
+    "GPT.configure_optimizers() - Setup AdamW optimizer",
+    "GPT.estimate_mfu() - Calculate model FLOPS utilization"
+  ]
+}
