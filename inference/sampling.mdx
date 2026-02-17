@@ -1,0 +1,202 @@
+---
+title: "Sampling and Inference"
+description: "Generate text from trained GPT models"
+---
+
+The `sample.py` script allows you to generate text from either pretrained GPT-2 models or your own trained models. It uses autoregressive sampling to generate coherent text continuations.
+
+## Basic Usage
+
+### Sample from Pretrained GPT-2
+
+Generate text from OpenAI's pretrained models:
+
+```bash
+python sample.py \
+    --init_from=gpt2-xl \
+    --start="What is the answer to life, the universe, and everything?" \
+    --num_samples=5 \
+    --max_new_tokens=100
+```
+
+Available GPT-2 variants:
+- `gpt2` - 124M parameters
+- `gpt2-medium` - 350M parameters
+- `gpt2-large` - 774M parameters
+- `gpt2-xl` - 1558M parameters
+
+### Sample from Your Trained Model
+
+<Steps>
+  <Step title="Train a model">
+    First, train a model using `train.py`. This will save checkpoints to the output directory.
+  </Step>
+  
+  <Step title="Point to the checkpoint directory">
+    Use the `--out_dir` flag to specify where your model checkpoint is saved:
+    
+    ```bash
+    python sample.py --out_dir=out-shakespeare-char
+    ```
+  </Step>
+  
+  <Step title="View generated samples">
+    The script will generate multiple samples and print them to the console. Each sample is separated by a line of dashes.
+  </Step>
+</Steps>
+
+## Prompt Specification
+
+### Text Prompt
+
+Provide a text prompt directly:
+
+```bash
+python sample.py \
+    --init_from=gpt2 \
+    --start="Once upon a time"
+```
+
+### Prompt from File
+
+Load a prompt from a text file:
+
+```bash
+python sample.py --start=FILE:prompt.txt
+```
+
+This is useful for longer prompts or when you want to version control your prompts.
+
+<Note>
+The prompt is tokenized using either the GPT-2 BPE tokenizer (for GPT-2 models) or the character-level tokenizer (for character-level models trained with custom datasets).
+</Note>
+
+## Model Loading
+
+The script supports two initialization modes specified with `--init_from`:
+
+### Resume from Checkpoint
+
+```bash
+python sample.py --init_from=resume --out_dir=out-shakespeare-char
+```
+
+This loads a model you trained yourself. The script:
+1. Looks for `ckpt.pt` in the specified `out_dir`
+2. Loads the model architecture from checkpoint metadata
+3. Loads the trained weights
+4. Detects the appropriate tokenizer (character-level or BPE)
+
+### Load Pretrained GPT-2
+
+```bash
+python sample.py --init_from=gpt2-medium
+```
+
+This downloads and loads OpenAI's pretrained GPT-2 weights using the Hugging Face transformers library.
+
+## Device Selection
+
+### CUDA (NVIDIA GPU)
+
+```bash
+python sample.py --device=cuda
+```
+
+This is the default if CUDA is available.
+
+### CPU
+
+```bash
+python sample.py --device=cpu
+```
+
+Slower but works on any machine.
+
+### Apple Silicon
+
+```bash
+python sample.py --device=mps
+```
+
+Uses Metal Performance Shaders for acceleration on M1/M2/M3 Macs.
+
+<Tip>
+For Apple Silicon Macs with recent PyTorch versions, using `--device=mps` can provide 2-3X speedup compared to CPU.
+</Tip>
+
+## Mixed Precision
+
+The script automatically uses mixed precision (bfloat16 or float16) based on hardware support:
+
+```bash
+# Use float32 (slower but more precise)
+python sample.py --dtype=float32
+
+# Use bfloat16 (default on A100)
+python sample.py --dtype=bfloat16
+
+# Use float16 (default on older GPUs)
+python sample.py --dtype=float16
+```
+
+## PyTorch 2.0 Compilation
+
+Enable model compilation for faster inference:
+
+```bash
+python sample.py --compile=True
+```
+
+<Warning>
+PyTorch 2.0 compilation is not yet available on all platforms (e.g., Windows). If you encounter errors, disable it with `--compile=False`.
+</Warning>
+
+## Example Outputs
+
+### Character-Level Shakespeare Model
+
+After training on Shakespeare with the quickstart example:
+
+```
+ANGELO:
+And cowards it be strawn to my bed,
+And thrust the gates of my threats,
+Because he that ale away, and hang'd
+An one with him.
+
+DUKE VINCENTIO:
+I thank your eyes against it.
+```
+
+### Finetuned GPT-2 on Shakespeare
+
+After finetuning GPT-2 on Shakespeare:
+
+```
+THEODORE:
+Thou shalt sell me to the highest bidder: if I die,
+I sell thee to the first; if I go mad,
+I sell thee to the second; if I
+lie, I sell thee to the third; if I slay,
+I sell thee to the fourth: so buy or sell,
+I tell thee again, thou shalt not sell my
+possession.
+```
+
+## Configuration Override
+
+Like `train.py`, `sample.py` uses the configurator system for flexible parameter overrides:
+
+```bash
+# Override multiple parameters
+python sample.py \
+    --init_from=gpt2 \
+    --temperature=0.9 \
+    --top_k=100 \
+    --num_samples=3 \
+    --max_new_tokens=200 \
+    --seed=42
+```
+
+See the [Generation Parameters](/inference/generation-parameters) reference for detailed parameter descriptions.

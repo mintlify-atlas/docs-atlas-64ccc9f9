@@ -1,0 +1,172 @@
+---
+title: "sample.py"
+description: "Sample and generate text from trained nanoGPT models"
+---
+
+## Overview
+
+The `sample.py` script loads a trained model and generates text samples. It supports:
+- Sampling from custom trained models (checkpoints)
+- Sampling from pretrained OpenAI GPT-2 models
+- Temperature and top-k sampling strategies
+- Custom prompts from strings or files
+
+## Usage
+
+### Sample from Your Trained Model
+
+```bash
+python sample.py
+```
+
+### Sample from Pretrained GPT-2
+
+```bash
+python sample.py --init_from=gpt2-xl --num_samples=5 --max_new_tokens=100
+```
+
+### Sample with Custom Prompt
+
+```bash
+python sample.py --start="Once upon a time" --temperature=0.9 --top_k=100
+```
+
+### Sample from Prompt File
+
+```bash
+python sample.py --start="FILE:prompt.txt" --num_samples=3
+```
+
+## Configuration Parameters
+
+### Model Loading
+
+<ParamField path="init_from" type="string" default="'resume'">
+  Model initialization mode:
+  - `'resume'`: Load model from checkpoint in `out_dir`
+  - `'gpt2'`, `'gpt2-medium'`, `'gpt2-large'`, `'gpt2-xl'`: Use pretrained OpenAI GPT-2 models
+</ParamField>
+
+<ParamField path="out_dir" type="string" default="'out'">
+  Directory containing the checkpoint file (`ckpt.pt`). Only used if `init_from='resume'`
+</ParamField>
+
+### Generation Parameters
+
+<ParamField path="start" type="string" default="'\n'">
+  Starting prompt for generation. Can be:
+  - A text string (e.g., `"Once upon a time"`)
+  - `"<|endoftext|>"` for the GPT-2 end-of-text token
+  - `"FILE:path/to/file.txt"` to load prompt from a file
+</ParamField>
+
+<ParamField path="num_samples" type="int" default="10">
+  Number of independent samples to generate
+</ParamField>
+
+<ParamField path="max_new_tokens" type="int" default="500">
+  Maximum number of new tokens to generate for each sample
+</ParamField>
+
+<ParamField path="temperature" type="float" default="0.8">
+  Sampling temperature:
+  - `1.0`: No modification to the probability distribution
+  - `< 1.0`: Less random (more conservative, peaked distribution)
+  - `> 1.0`: More random (flatter distribution)
+  - `0.0`: Greedy decoding (always pick most likely token)
+</ParamField>
+
+<ParamField path="top_k" type="int" default="200">
+  Top-k sampling: retain only the top k most likely tokens at each step. Tokens outside the top k are given 0 probability. Set to a very large number to effectively disable
+</ParamField>
+
+<ParamField path="seed" type="int" default="1337">
+  Random seed for reproducible generation
+</ParamField>
+
+### System Parameters
+
+<ParamField path="device" type="string" default="'cuda'">
+  Device to use for inference. Examples: `'cpu'`, `'cuda'`, `'cuda:0'`, `'cuda:1'`, or `'mps'` on MacBooks
+</ParamField>
+
+<ParamField path="dtype" type="string" default="'bfloat16' or 'float16'">
+  Data type for inference:
+  - `'float32'`: Full precision
+  - `'bfloat16'`: Brain floating point (preferred if supported)
+  - `'float16'`: Half precision
+  
+  Default is `'bfloat16'` if CUDA is available and supports bf16, otherwise `'float16'`
+</ParamField>
+
+<ParamField path="compile" type="bool" default="False">
+  Use PyTorch 2.0 `torch.compile()` to optimize the model for faster inference. May increase startup time
+</ParamField>
+
+## Examples
+
+### Generate Creative Text (High Temperature)
+
+```bash
+python sample.py --temperature=1.2 --top_k=300 \
+  --start="In a world where AI" --num_samples=5
+```
+
+### Generate Focused Text (Low Temperature)
+
+```bash
+python sample.py --temperature=0.5 --top_k=50 \
+  --start="The main advantages of" --num_samples=3
+```
+
+### Generate Long Form Content
+
+```bash
+python sample.py --max_new_tokens=2000 --temperature=0.8 \
+  --start="Chapter 1:\n\n"
+```
+
+### Sample from GPT-2 XL
+
+```bash
+python sample.py --init_from=gpt2-xl --start="Artificial intelligence is" \
+  --num_samples=1 --max_new_tokens=200
+```
+
+### Greedy Decoding (Deterministic)
+
+```bash
+python sample.py --temperature=0.0 --start="To be or not to be"
+```
+
+### Load Prompt from File
+
+Create a file `my_prompt.txt`:
+```
+Write a short story about a robot learning to paint:
+```
+
+Then run:
+```bash
+python sample.py --start="FILE:my_prompt.txt" --max_new_tokens=1000
+```
+
+## Output Format
+
+The script generates samples sequentially and prints each one followed by a separator line:
+
+```
+Sample 1 text...
+---------------
+Sample 2 text...
+---------------
+...
+```
+
+## Notes
+
+- The script uses the same tokenizer as was used during training
+- For custom datasets, it looks for `meta.pkl` in the dataset directory for encoding/decoding
+- If no `meta.pkl` is found, it defaults to GPT-2's tiktoken encoding
+- Samples are generated independently (each starts from the same prompt)
+- The `<|endoftext|>` token can be used as a prompt to start generation from the model's implicit "beginning of text" state

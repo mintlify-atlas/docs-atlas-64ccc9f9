@@ -1,0 +1,209 @@
+---
+title: Tokenization
+description: Character-level and BPE tokenization methods used in nanoGPT
+---
+
+## Tokenization Methods
+
+nanoGPT supports two tokenization approaches:
+
+1. **Character-level tokenization**: Maps each unique character to an integer ID
+2. **BPE tokenization**: Uses GPT-2's Byte Pair Encoding via tiktoken library
+
+## Character-Level Tokenization
+
+Character-level tokenization is the simplest approach, ideal for small datasets and experimentation.
+
+### How It Works
+
+Implemented in `data/shakespeare_char/prepare.py`:
+
+```python
+# Get all unique characters in the dataset
+chars = sorted(list(set(data)))
+vocab_size = len(chars)
+
+# Create bidirectional mappings
+stoi = { ch:i for i,ch in enumerate(chars) }  # string to integer
+itos = { i:ch for i,ch in enumerate(chars) }  # integer to string
+
+# Encoder: string → list of integers
+def encode(s):
+    return [stoi[c] for c in s]
+
+# Decoder: list of integers → string
+def decode(l):
+    return ''.join([itos[i] for i in l])
+```
+
+### Shakespeare Character Example
+
+From `data/shakespeare_char/prepare.py:24-27`:
+
+```python
+chars = sorted(list(set(data)))
+vocab_size = len(chars)
+print("all the unique characters:", ''.join(chars))
+print(f"vocab size: {vocab_size:,}")
+```
+
+Output:
+```
+all the unique characters:  !$&',-.3:;?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz
+vocab size: 65
+```
+
+### Encoding Process
+
+```python
+# Encode train and validation splits
+train_ids = encode(train_data)
+val_ids = encode(val_data)
+
+# Convert to numpy arrays and save as binary
+train_ids = np.array(train_ids, dtype=np.uint16)
+val_ids = np.array(val_ids, dtype=np.uint16)
+train_ids.tofile('train.bin')
+val_ids.tofile('val.bin')
+```
+
+### Metadata Storage
+
+Character-level tokenization saves metadata for encoding/decoding later (prepare.py:54-61):
+
+```python
+meta = {
+    'vocab_size': vocab_size,
+    'itos': itos,  # integer to string mapping
+    'stoi': stoi,  # string to integer mapping
+}
+with open('meta.pkl', 'wb') as f:
+    pickle.dump(meta, f)
+```
+
+### Advantages
+- Simple to implement and understand
+- Small vocabulary size (typically < 100 tokens)
+- No external dependencies
+- Guaranteed to handle any text in the same character set
+
+### Disadvantages
+- Longer sequences (one token per character)
+- Less efficient for large-scale training
+- Doesn't capture subword patterns
+
+## BPE Tokenization
+
+Byte Pair Encoding (BPE) is a subword tokenization method that balances vocabulary size and sequence length. nanoGPT uses GPT-2's BPE vocabulary via the `tiktoken` library.
+
+### How It Works
+
+Implemented in `data/shakespeare/prepare.py` and `data/openwebtext/prepare.py`:
+
+```python
+import tiktoken
+
+# Get GPT-2 BPE encoder
+enc = tiktoken.get_encoding("gpt2")
+
+# Encode text to token IDs
+train_ids = enc.encode_ordinary(train_data)
+val_ids = enc.encode_ordinary(val_data)
+```
+
+### GPT-2 BPE Vocabulary
+
+- **Vocabulary size**: 50,257 tokens
+- **Coverage**: All UTF-8 bytes + common subwords
+- **Special tokens**: Includes end-of-text token (ID 50256)
+
+### OpenWebText Example
+
+From `data/openwebtext/prepare.py:42-48`:
+
+```python
+def process(example):
+    # encode_ordinary ignores any special tokens
+    ids = enc.encode_ordinary(example['text'])
+    # Add end-of-text token
+    ids.append(enc.eot_token)  # e.g., 50256 for gpt2 bpe
+    out = {'ids': ids, 'len': len(ids)}
+    return out
+```
+
+### Parallel Processing
+
+For large datasets, tokenization uses parallel processing (prepare.py:50-56):
+
+```python
+tokenized = split_dataset.map(
+    process,
+    remove_columns=['text'],
+    desc="tokenizing the splits",
+    num_proc=num_proc,  # Number of parallel workers
+)
+```
+
+### Efficient Binary Writing
+
+For very large datasets like OpenWebText, batched writing to memory-mapped files is used (prepare.py:58-74):
+
+```python
+for split, dset in tokenized.items():
+    arr_len = np.sum(dset['len'], dtype=np.uint64)
+    filename = f'{split}.bin'
+    dtype = np.uint16  # GPT-2 vocab fits in uint16
+    arr = np.memmap(filename, dtype=dtype, mode='w+', shape=(arr_len,))
+    
+    # Write in batches for efficiency
+    idx = 0
+    for batch_idx in range(total_batches):
+        batch = dset.shard(num_shards=total_batches, index=batch_idx)
+        arr_batch = np.concatenate(batch['ids'])
+        arr[idx : idx + len(arr_batch)] = arr_batch
+        idx += len(arr_batch)
+    arr.flush()
+```
+
+### Advantages
+- More efficient: fewer tokens per text
+- Better for large-scale training
+- Compatible with GPT-2 pretrained models
+- Handles all UTF-8 text
+
+### Disadvantages
+- Requires `tiktoken` library
+- Larger vocabulary (50K+ tokens)
+- Less interpretable than characters
+
+## Token Statistics
+
+### Shakespeare Dataset Comparison
+
+| Method | Vocab Size | Train Tokens | Val Tokens | Compression |
+|--------|------------|--------------|------------|-------------|
+| Character | 65 | 1,003,854 | 111,540 | 1.0x |
+| BPE | 50,257 | 301,966 | 36,059 | ~3.3x |
+
+BPE achieves ~3.3x compression, meaning sequences are 3.3x shorter.
+
+### OpenWebText (BPE)
+
+- **Train tokens**: ~9 billion (9,035,582,198)
+- **Val tokens**: ~4 million (4,434,897)
+- **Train file size**: ~17GB
+- **Val file size**: ~8.5MB
+
+## Choosing a Tokenization Method
+
+**Use character-level tokenization when:**
+- Working with small datasets (< 10MB text)
+- Experimenting and learning
+- Need simple, interpretable tokens
+- Working with specialized character sets
+
+**Use BPE tokenization when:**
+- Training on large datasets (> 100MB text)
+- Want faster training (shorter sequences)
+- Need compatibility with GPT-2 models
+- Working with natural language text

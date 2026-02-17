@@ -1,0 +1,99 @@
+---
+title: Data Preparation Overview
+description: Overview of data preparation pipeline and dataset formats in nanoGPT
+---
+
+## Overview
+
+nanoGPT uses a simple yet efficient data preparation pipeline that converts text datasets into binary format for fast loading during training. The data preparation process involves tokenization, train/validation splitting, and saving to memory-mapped binary files.
+
+## Data Pipeline
+
+The general workflow for preparing data:
+
+1. **Download or load raw text data**
+2. **Tokenize the text** using either character-level encoding or BPE tokenization
+3. **Split into train/validation sets** (typically 90/10 split)
+4. **Save to binary files** as `train.bin` and `val.bin`
+5. **Store metadata** (optional, for character-level encoding)
+
+## Binary Format
+
+All prepared datasets use binary files with `np.uint16` dtype:
+
+- **train.bin**: Training data as token IDs
+- **val.bin**: Validation data as token IDs
+- **meta.pkl**: Metadata (vocab mappings, vocab size) for character-level encoding
+
+Using `uint16` allows efficient storage since:
+- Character-level vocabularies are typically < 256 tokens
+- GPT-2 BPE has 50,257 tokens (< 2^16 = 65,536)
+
+## Data Loading
+
+During training, data is loaded efficiently using `np.memmap` (train.py:116-131):
+
+```python
+data_dir = os.path.join('data', dataset)
+def get_batch(split):
+    # Recreate memmap every batch to avoid memory leak
+    if split == 'train':
+        data = np.memmap(os.path.join(data_dir, 'train.bin'), 
+                        dtype=np.uint16, mode='r')
+    else:
+        data = np.memmap(os.path.join(data_dir, 'val.bin'), 
+                        dtype=np.uint16, mode='r')
+    # Random sampling of sequences
+    ix = torch.randint(len(data) - block_size, (batch_size,))
+    x = torch.stack([torch.from_numpy((data[i:i+block_size]).astype(np.int64)) 
+                     for i in ix])
+    y = torch.stack([torch.from_numpy((data[i+1:i+1+block_size]).astype(np.int64)) 
+                     for i in ix])
+    return x, y
+```
+
+Memory-mapped files allow working with datasets larger than RAM without loading everything into memory.
+
+## Included Datasets
+
+nanoGPT includes preparation scripts for three datasets:
+
+### 1. Shakespeare (Character-level)
+- **Location**: `data/shakespeare_char/`
+- **Source**: Tiny Shakespeare dataset
+- **Tokenization**: Character-level
+- **Size**: ~1.1M characters, 65 unique characters
+- **Tokens**: 1M training, 111K validation
+
+### 2. Shakespeare (BPE)
+- **Location**: `data/shakespeare/`
+- **Source**: Tiny Shakespeare dataset
+- **Tokenization**: GPT-2 BPE (tiktoken)
+- **Tokens**: 302K training, 36K validation
+
+### 3. OpenWebText
+- **Location**: `data/openwebtext/`
+- **Source**: HuggingFace `openwebtext` dataset
+- **Tokenization**: GPT-2 BPE (tiktoken)
+- **Size**: ~8M documents, ~17GB train.bin
+- **Tokens**: ~9B training, ~4M validation
+
+## Vocabulary Size
+
+The model automatically detects vocabulary size from the dataset (train.py:137-144):
+
+```python
+meta_path = os.path.join(data_dir, 'meta.pkl')
+if os.path.exists(meta_path):
+    with open(meta_path, 'rb') as f:
+        meta = pickle.load(f)
+    meta_vocab_size = meta['vocab_size']
+else:
+    # Defaults to 50304 for BPE (50257 rounded up for efficiency)
+    meta_vocab_size = None
+```
+
+## Next Steps
+
+- [Tokenization Guide](/data/tokenization) - Learn about character-level and BPE tokenization
+- [Custom Datasets](/data/custom-datasets) - Prepare your own datasets for training

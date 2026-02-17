@@ -1,0 +1,442 @@
+---
+title: "Performance Optimization"
+description: "Comprehensive guide to performance optimization techniques in nanoGPT"
+---
+
+## Overview
+
+NanoGPT implements several key optimizations that dramatically improve training performance. A well-configured setup can achieve **37%+ Model FLOPs Utilization (MFU)** on A100 GPUs.
+
+## torch.compile
+
+PyTorch 2.0's compiler is enabled by default and provides significant speedups.
+
+### Usage
+
+In `train.py:204-208`:
+
+```python
+if compile:
+    print("compiling the model... (takes a ~minute)")
+    unoptimized_model = model
+    model = torch.compile(model)  # requires PyTorch 2.0
+```
+
+**Performance Impact:**
+- Reduces iteration time by ~45% (250ms → 135ms)
+- First compilation takes ~1 minute
+- Recompilation occurs if batch shapes change
+
+### Enabling/Disabling
+
+```bash
+# Enable (default)
+python train.py --compile=True
+
+# Disable (for debugging or compatibility)
+python train.py --compile=False
+```
+
+**When to disable:**
+- Windows systems (limited support)
+- Debugging model changes
+- Older PyTorch versions (<2.0)
+
+## Flash Attention
+
+Memory-efficient attention implementation with significant speedups.
+
+### Automatic Detection
+
+From `model.py:44-50`:
+
+```python
+self.flash = hasattr(torch.nn.functional, 'scaled_dot_product_attention')
+if not self.flash:
+    print("WARNING: using slow attention. Flash Attention requires PyTorch >= 2.0")
+```
+
+### Performance Benefits
+
+**Speed:**
+- 2-4x faster attention computation
+- Reduces memory usage from O(N²) to O(N)
+- Enables longer context lengths
+
+**Memory:**
+- Standard attention: stores full attention matrix (T × T)
+- Flash Attention: avoids materializing full matrix
+- Allows larger batch sizes
+
+### Implementation
+
+From `model.py:62-64`:
+
+```python
+y = torch.nn.functional.scaled_dot_product_attention(
+    q, k, v, attn_mask=None,
+    dropout_p=self.dropout if self.training else 0,
+    is_causal=True
+)
+```
+
+**Requirements:**
+- PyTorch >= 2.0
+- CUDA-capable GPU
+- Automatically falls back to manual implementation if unavailable
+
+## Mixed Precision Training
+
+Train with reduced precision for speed without sacrificing quality.
+
+### Configuration
+
+From `train.py:73`:
+
+```python
+dtype = 'bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() 
+        else 'float16'
+```
+
+### Data Types
+
+| Type | Range | Precision | Use Case |
+|------|-------|-----------|----------|
+| float32 | ±3.4e38 | High | Debugging, CPU training |
+| bfloat16 | ±3.4e38 | Medium | Modern GPUs (A100, H100) |
+| float16 | ±6.5e4 | Medium | Older GPUs (V100) |
+
+### Automatic Mixed Precision (AMP)
+
+From `train.py:110-112`:
+
+```python
+ptdtype = {'float32': torch.float32, 'bfloat16': torch.bfloat16, 'float16': torch.float16}[dtype]
+ctx = nullcontext() if device_type == 'cpu' else torch.amp.autocast(device_type=device_type, dtype=ptdtype)
+```
+
+**Training loop usage:**
+```python
+with ctx:
+    logits, loss = model(X, Y)
+```
+
+### Gradient Scaling (FP16 only)
+
+From `train.py:196`:
+
+```python
+scaler = torch.cuda.amp.GradScaler(enabled=(dtype == 'float16'))
+```
+
+Prevents underflow in float16 gradients:
+
+```python
+scaler.scale(loss).backward()
+if grad_clip != 0.0:
+    scaler.unscale_(optimizer)
+    torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+scaler.step(optimizer)
+scaler.update()
+```
+
+**Note:** bfloat16 doesn't need gradient scaling due to its larger dynamic range.
+
+## Gradient Accumulation
+
+Simulate larger batch sizes without increasing memory usage.
+
+### Configuration
+
+From `train.py:48-49`:
+
+```python
+gradient_accumulation_steps = 5 * 8  # used to simulate larger batch sizes
+batch_size = 12  # micro-batch size
+```
+
+**Effective batch size** = `batch_size × gradient_accumulation_steps × num_gpus`
+
+Example: 12 × 40 × 1 = 480 samples per optimization step
+
+### Implementation
+
+From `train.py:290-305`:
+
+```python
+for micro_step in range(gradient_accumulation_steps):
+    if ddp:
+        # Only sync gradients on final micro step
+        model.require_backward_grad_sync = (micro_step == gradient_accumulation_steps - 1)
+    
+    with ctx:
+        logits, loss = model(X, Y)
+        loss = loss / gradient_accumulation_steps  # scale loss
+    
+    # Async prefetch next batch
+    X, Y = get_batch('train')
+    scaler.scale(loss).backward()
+```
+
+**Key optimizations:**
+- Loss scaled to maintain gradient magnitudes
+- Gradients only synchronized on final micro-step (DDP)
+- Next batch prefetched during forward pass
+
+### DDP Adjustment
+
+From `train.py:94-95`:
+
+```python
+assert gradient_accumulation_steps % ddp_world_size == 0
+gradient_accumulation_steps //= ddp_world_size
+```
+
+When using multiple GPUs, gradient accumulation steps are divided by world size to maintain the same effective batch size.
+
+## TF32 Precision
+
+Enable TensorFloat-32 for faster matrix multiplications on Ampere+ GPUs.
+
+From `train.py:107-108`:
+
+```python
+torch.backends.cuda.matmul.allow_tf32 = True
+torch.backends.cudnn.allow_tf32 = True
+```
+
+**Benefits:**
+- ~2x speedup on A100/H100 GPUs
+- Negligible impact on model quality
+- Hardware-accelerated on Ampere architecture and newer
+
+## Fused AdamW Optimizer
+
+Use fused kernel implementation when available.
+
+From `model.py:280-286`:
+
+```python
+def configure_optimizers(self, weight_decay, learning_rate, betas, device_type):
+    # ... parameter grouping ...
+    
+    fused_available = 'fused' in inspect.signature(torch.optim.AdamW).parameters
+    use_fused = fused_available and device_type == 'cuda'
+    extra_args = dict(fused=True) if use_fused else dict()
+    optimizer = torch.optim.AdamW(optim_groups, lr=learning_rate, betas=betas, **extra_args)
+    print(f"using fused AdamW: {use_fused}")
+    return optimizer
+```
+
+**Performance:**
+- 10-15% faster optimizer step
+- Automatic detection and fallback
+- Only available on CUDA
+
+## Data Loading Optimization
+
+### Memory-Mapped Files
+
+From `train.py:116-131`:
+
+```python
+def get_batch(split):
+    # Recreate memmap to avoid memory leak
+    if split == 'train':
+        data = np.memmap(os.path.join(data_dir, 'train.bin'), dtype=np.uint16, mode='r')
+    else:
+        data = np.memmap(os.path.join(data_dir, 'val.bin'), dtype=np.uint16, mode='r')
+    
+    ix = torch.randint(len(data) - block_size, (batch_size,))
+    x = torch.stack([torch.from_numpy((data[i:i+block_size]).astype(np.int64)) for i in ix])
+    y = torch.stack([torch.from_numpy((data[i+1:i+1+block_size]).astype(np.int64)) for i in ix])
+    
+    if device_type == 'cuda':
+        # Pin memory for async transfer
+        x, y = x.pin_memory().to(device, non_blocking=True), y.pin_memory().to(device, non_blocking=True)
+    else:
+        x, y = x.to(device), y.to(device)
+    return x, y
+```
+
+**Optimizations:**
+- Memory-mapped files avoid loading entire dataset into RAM
+- Pinned memory enables async GPU transfers
+- `non_blocking=True` overlaps data transfer with computation
+
+### Async Prefetching
+
+From `train.py:302-303`:
+
+```python
+# Forward pass on current batch
+logits, loss = model(X, Y)
+# Immediately fetch next batch while GPU is busy
+X, Y = get_batch('train')
+```
+
+Overlaps data loading with GPU computation.
+
+## Distributed Data Parallel (DDP)
+
+### Setup
+
+From `train.py:82-95`:
+
+```python
+ddp = int(os.environ.get('RANK', -1)) != -1
+if ddp:
+    init_process_group(backend=backend)
+    ddp_rank = int(os.environ['RANK'])
+    ddp_local_rank = int(os.environ['LOCAL_RANK'])
+    ddp_world_size = int(os.environ['WORLD_SIZE'])
+    device = f'cuda:{ddp_local_rank}'
+    torch.cuda.set_device(device)
+    master_process = ddp_rank == 0
+    seed_offset = ddp_rank
+```
+
+### Gradient Sync Optimization
+
+From `train.py:293-298`:
+
+```python
+if ddp:
+    # Only sync gradients at the last micro step
+    model.require_backward_grad_sync = (micro_step == gradient_accumulation_steps - 1)
+```
+
+Reduces communication overhead by ~N× where N is number of gradient accumulation steps.
+
+### Launch Commands
+
+**Single node, 4 GPUs:**
+```bash
+torchrun --standalone --nproc_per_node=4 train.py
+```
+
+**Multi-node (8 GPUs per node):**
+```bash
+# Master node (IP: 123.456.123.456)
+torchrun --nproc_per_node=8 --nnodes=2 --node_rank=0 \
+  --master_addr=123.456.123.456 --master_port=1234 train.py
+
+# Worker node
+torchrun --nproc_per_node=8 --nnodes=2 --node_rank=1 \
+  --master_addr=123.456.123.456 --master_port=1234 train.py
+```
+
+**Without InfiniBand:**
+```bash
+NCCL_IB_DISABLE=1 torchrun --standalone --nproc_per_node=8 train.py
+```
+
+## Model FLOPs Utilization (MFU)
+
+Measure how efficiently you're using your hardware.
+
+From `model.py:289-303`:
+
+```python
+def estimate_mfu(self, fwdbwd_per_iter, dt):
+    """ estimate model flops utilization (MFU) in units of A100 bfloat16 peak FLOPS """
+    N = self.get_num_params()
+    cfg = self.config
+    L, H, Q, T = cfg.n_layer, cfg.n_head, cfg.n_embd//cfg.n_head, cfg.block_size
+    flops_per_token = 6*N + 12*L*H*Q*T
+    flops_per_fwdbwd = flops_per_token * T
+    flops_per_iter = flops_per_fwdbwd * fwdbwd_per_iter
+    # express our flops throughput as ratio of A100 bfloat16 peak flops
+    flops_achieved = flops_per_iter * (1.0/dt)
+    flops_promised = 312e12  # A100 GPU bfloat16 peak flops is 312 TFLOPS
+    mfu = flops_achieved / flops_promised
+    return mfu
+```
+
+**Usage in training loop** (`train.py:324-326`):
+```python
+if local_iter_num >= 5:  # let training settle
+    mfu = raw_model.estimate_mfu(batch_size * gradient_accumulation_steps, dt)
+    running_mfu = mfu if running_mfu == -1.0 else 0.9*running_mfu + 0.1*mfu
+```
+
+**Target MFU values:**
+- **Good**: 50%+ on A100
+- **Excellent**: 60%+ on A100  
+- **Current nanoGPT**: ~37% (single GPU), room for improvement
+
+## Memory Optimization
+
+### Parameter Efficiency
+
+From `transformer_sizing.ipynb`, for GPT-2 (124M):
+
+- **Parameters**: 124M × 4 bytes = 496 MB
+- **AdamW buffers**: 2 × 496 MB = 992 MB (momentum + variance)
+- **Total checkpoint**: ~1.5 GB
+- **GPU memory usage**: ~3.7% of 40GB A100 (rest is activations)
+
+### Gradient Checkpointing
+
+Not currently implemented but can be added:
+
+```python
+import torch.utils.checkpoint as checkpoint
+
+def forward(self, x):
+    x = x + checkpoint.checkpoint(self.attn, self.ln_1(x))
+    x = x + checkpoint.checkpoint(self.mlp, self.ln_2(x))
+    return x
+```
+
+Trades compute for memory (~30% slower, 50% less memory).
+
+## Optimization Checklist
+
+**For Maximum Performance:**
+
+- ✓ Use PyTorch >= 2.0 (Flash Attention + torch.compile)
+- ✓ Enable torch.compile (default)
+- ✓ Use bfloat16 on A100/H100, float16 on V100
+- ✓ Enable TF32 (default)
+- ✓ Use fused AdamW (automatic)
+- ✓ Tune gradient_accumulation_steps for your GPU memory
+- ✓ Use DDP for multi-GPU training
+- ✓ Disable bias in layers (`bias=False`) for slight speedup
+- ✓ Monitor MFU to track efficiency
+
+**For Debugging:**
+
+```bash
+python train.py --compile=False --dtype=float32 --device=cpu
+```
+
+## Benchmarking
+
+Use `bench.py` for quick performance testing:
+
+```bash
+python bench.py
+```
+
+See [Benchmarking Guide](/advanced/benchmarking) for detailed profiling.
+
+## Performance by GPU
+
+**Expected iteration times** (GPT-2 124M, batch_size=12, block_size=1024):
+
+| GPU | Time/Iter | MFU |
+|-----|-----------|-----|
+| A100 40GB | ~135ms | ~37% |
+| V100 32GB | ~200ms | ~25% |
+| RTX 3090 | ~180ms | ~30% |
+| T4 | ~450ms | ~15% |
+
+*With torch.compile and optimal settings*
+
+## References
+
+- [PyTorch 2.0 Documentation](https://pytorch.org/get-started/pytorch-2.0/)
+- [Flash Attention Paper](https://arxiv.org/abs/2205.14135)
+- [Mixed Precision Training](https://arxiv.org/abs/1710.03740)
+- [PaLM Paper (MFU methodology)](https://arxiv.org/abs/2204.02311)

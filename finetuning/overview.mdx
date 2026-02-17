@@ -1,0 +1,160 @@
+---
+title: Finetuning Overview
+description: Learn how to finetune pretrained GPT-2 models on custom datasets with nanoGPT
+---
+
+## Introduction
+
+Finetuning in nanoGPT allows you to adapt pretrained GPT-2 models to your specific dataset. Unlike training from scratch, finetuning leverages existing knowledge from large-scale pretraining, requiring less time and compute while often achieving better results on domain-specific tasks.
+
+## How Finetuning Works
+
+Finetuning is no different than training in nanoGPT—you simply initialize from a pretrained model checkpoint and train with a smaller learning rate. The key differences are:
+
+<CardGroup cols={2}>
+  <Card title="Initialization" icon="download">
+    Start from pretrained GPT-2 weights instead of random initialization
+  </Card>
+  <Card title="Learning Rate" icon="gauge">
+    Use a much smaller learning rate (e.g., 3e-5) to preserve pretrained knowledge
+  </Card>
+  <Card title="Training Time" icon="clock">
+    Requires significantly less time—minutes to hours instead of days
+  </Card>
+  <Card title="Data Requirements" icon="database">
+    Works with smaller datasets—even a few hundred kilobytes can be effective
+  </Card>
+</CardGroup>
+
+## Initialization Modes
+
+The `init_from` parameter in train.py:41 controls how the model is initialized:
+
+```python
+init_from = 'scratch' # 'scratch' or 'resume' or 'gpt2*'
+```
+
+<AccordionGroup>
+  <Accordion title="scratch - Train from Random Initialization">
+    Creates a new model with random weights. Best for large datasets where you want to learn from scratch.
+    
+    ```python
+    if init_from == 'scratch':
+        print("Initializing a new model from scratch")
+        if meta_vocab_size is None:
+            print("defaulting to vocab_size of GPT-2 to 50304 (50257 rounded up for efficiency)")
+        model_args['vocab_size'] = meta_vocab_size if meta_vocab_size is not None else 50304
+        gptconf = GPTConfig(**model_args)
+        model = GPT(gptconf)
+    ```
+  </Accordion>
+  
+  <Accordion title="gpt2* - Finetune from Pretrained">
+    Loads pretrained GPT-2 weights from OpenAI. Available models: `gpt2`, `gpt2-medium`, `gpt2-large`, `gpt2-xl`.
+    
+    ```python
+    elif init_from.startswith('gpt2'):
+        print(f"Initializing from OpenAI GPT-2 weights: {init_from}")
+        override_args = dict(dropout=dropout)
+        model = GPT.from_pretrained(init_from, override_args)
+    ```
+  </Accordion>
+  
+  <Accordion title="resume - Continue Previous Training">
+    Resumes training from a saved checkpoint in the output directory.
+    
+    ```python
+    elif init_from == 'resume':
+        print(f"Resuming training from {out_dir}")
+        ckpt_path = os.path.join(out_dir, 'ckpt.pt')
+        checkpoint = torch.load(ckpt_path, map_location=device)
+        model.load_state_dict(checkpoint['model'])
+        iter_num = checkpoint['iter_num']
+        best_val_loss = checkpoint['best_val_loss']
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Available Pretrained Models
+
+OpenAI provides four GPT-2 model sizes:
+
+| Model | Parameters | Memory Required | Training Speed |
+|-------|-----------|----------------|----------------|
+| `gpt2` | 124M | ~1GB | Fast |
+| `gpt2-medium` | 350M | ~2.5GB | Moderate |
+| `gpt2-large` | 774M | ~5GB | Slow |
+| `gpt2-xl` | 1558M | ~10GB | Very Slow |
+
+<Tip>
+  Start with `gpt2` or `gpt2-medium` for quick experimentation. Use larger models when you need better quality and have sufficient GPU memory.
+</Tip>
+
+## Quick Start
+
+Here's a simple finetuning workflow:
+
+<Steps>
+  <Step title="Prepare Your Dataset">
+    Create `train.bin` and `val.bin` files using the appropriate tokenizer:
+    
+    ```bash
+    python data/your_dataset/prepare.py
+    ```
+  </Step>
+  
+  <Step title="Create a Config File">
+    Set finetuning parameters, especially `init_from` and `learning_rate`:
+    
+    ```python
+    # config/finetune_custom.py
+    out_dir = 'out-custom'
+    init_from = 'gpt2'  # or gpt2-medium, gpt2-large, gpt2-xl
+    dataset = 'your_dataset'
+    
+    # Small learning rate for finetuning
+    learning_rate = 3e-5
+    decay_lr = False
+    
+    # Short training run
+    max_iters = 20
+    ```
+  </Step>
+  
+  <Step title="Run Training">
+    Execute the training script with your config:
+    
+    ```bash
+    python train.py config/finetune_custom.py
+    ```
+  </Step>
+  
+  <Step title="Generate Samples">
+    Test your finetuned model:
+    
+    ```bash
+    python sample.py --out_dir=out-custom
+    ```
+  </Step>
+</Steps>
+
+## Memory Considerations
+
+<Warning>
+  If you run out of GPU memory during finetuning, try these approaches:
+  - Use a smaller model (e.g., `gpt2` instead of `gpt2-xl`)
+  - Decrease `block_size` (context length)
+  - Reduce `batch_size`
+  - Increase `gradient_accumulation_steps` to maintain effective batch size
+</Warning>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Shakespeare Example" icon="book" href="/finetuning/shakespeare-example">
+    Walk through a complete finetuning example using the Shakespeare dataset
+  </Card>
+  <Card title="Custom Datasets" icon="database" href="/finetuning/custom-datasets">
+    Learn how to prepare and finetune on your own text data
+  </Card>
+</CardGroup>

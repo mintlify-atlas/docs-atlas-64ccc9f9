@@ -1,0 +1,447 @@
+---
+title: "Configuration Files"
+description: "Configuration system reference for nanoGPT training and evaluation"
+---
+
+## Overview
+
+nanoGPT uses a simple configuration system based on Python files that override default training parameters. The configuration is managed by `configurator.py`, which allows you to specify settings via config files and command-line arguments.
+
+## Configuration System
+
+### How It Works
+
+The configuration system operates through `configurator.py:1`, which is executed at runtime from `train.py:77`. It works in two steps:
+
+1. **Config File Override**: Load a Python config file that overrides default variables
+2. **Command-Line Override**: Apply individual parameter overrides from command-line arguments
+
+The configurator modifies the global scope directly, allowing simple variable access without prefixes.
+
+### Usage Syntax
+
+```bash
+# Use a config file
+python train.py config/train_shakespeare_char.py
+
+# Use a config file with command-line overrides
+python train.py config/train_shakespeare_char.py --batch_size=32 --learning_rate=1e-3
+
+# Use only command-line overrides (no config file)
+python train.py --batch_size=64 --compile=False
+```
+
+### Command-Line Override Rules
+
+From `configurator.py:20`:
+
+- **Config files**: Arguments without `=` are treated as config file paths
+- **Parameter overrides**: Arguments with `--key=value` format override specific parameters
+- **Type checking**: Overrides must match the type of the default value
+- **Value parsing**: Uses `literal_eval()` to parse booleans, numbers, lists, etc.
+
+## Available Config Files
+
+### Training Configs
+
+#### `train_shakespeare_char.py`
+
+A minimal configuration for training a small character-level model on Shakespeare text. Ideal for debugging and local development.
+
+```python
+# Model architecture (baby GPT)
+n_layer = 6
+n_head = 6
+n_embd = 384
+dropout = 0.2
+
+# Training parameters
+dataset = 'shakespeare_char'
+batch_size = 64
+block_size = 256  # context of up to 256 previous characters
+gradient_accumulation_steps = 1
+
+# Learning rate schedule
+learning_rate = 1e-3
+max_iters = 5000
+lr_decay_iters = 5000
+min_lr = 1e-4
+warmup_iters = 100
+
+# Evaluation and logging
+out_dir = 'out-shakespeare-char'
+eval_interval = 250
+eval_iters = 200
+log_interval = 10
+always_save_checkpoint = False
+
+# Weights & Biases (disabled by default)
+wandb_log = False
+wandb_project = 'shakespeare-char'
+wandb_run_name = 'mini-gpt'
+```
+
+**Use case**: Quick prototyping, debugging, running on MacBooks or CPUs
+
+#### `train_gpt2.py`
+
+Production configuration for training GPT-2 (124M parameters) on OpenWebText using 8 GPUs.
+
+```python
+# Weights & Biases logging
+wandb_log = True
+wandb_project = 'owt'
+wandb_run_name = 'gpt2-124M'
+
+# Batch size configuration
+# Total: 12 * 1024 * 5 * 8 GPUs = 491,520 tokens/batch (~0.5M)
+batch_size = 12
+block_size = 1024
+gradient_accumulation_steps = 5 * 8
+
+# Training duration (300B tokens)
+max_iters = 600000
+lr_decay_iters = 600000
+
+# Evaluation
+eval_interval = 1000
+eval_iters = 200
+log_interval = 10
+
+# Regularization
+weight_decay = 1e-1
+```
+
+**Use case**: Multi-GPU training on large datasets, production training runs
+
+**Launch command**:
+```bash
+torchrun --standalone --nproc_per_node=8 train.py config/train_gpt2.py
+```
+
+### Evaluation Configs
+
+#### `eval_gpt2.py`
+
+Evaluate pretrained GPT-2 base model (124M parameters).
+
+```python
+# Model: n_layer=12, n_head=12, n_embd=768
+# Total: 124M parameters
+
+batch_size = 8
+eval_iters = 500  # use more iterations to get good estimate
+eval_only = True
+wandb_log = False
+init_from = 'gpt2'
+```
+
+#### `eval_gpt2_medium.py`
+
+Evaluate GPT-2 medium model (350M parameters).
+
+```python
+# Model: n_layer=24, n_head=16, n_embd=1024
+# Total: 350M parameters
+
+batch_size = 8
+eval_iters = 500
+eval_only = True
+wandb_log = False
+init_from = 'gpt2-medium'
+```
+
+#### `eval_gpt2_large.py`
+
+Evaluate GPT-2 large model (774M parameters).
+
+```python
+# Model: n_layer=36, n_head=20, n_embd=1280
+# Total: 774M parameters
+
+batch_size = 8
+eval_iters = 500
+eval_only = True
+wandb_log = False
+init_from = 'gpt2-large'
+```
+
+#### `eval_gpt2_xl.py`
+
+Evaluate GPT-2 XL model (1558M parameters).
+
+```python
+# Model: n_layer=48, n_head=25, n_embd=1600
+# Total: 1558M parameters
+
+batch_size = 8
+eval_iters = 500
+eval_only = True
+wandb_log = False
+init_from = 'gpt2-xl'
+```
+
+### Fine-tuning Configs
+
+#### `finetune_shakespeare.py`
+
+Fine-tune GPT-2 XL on Shakespeare dataset.
+
+```python
+# Output and logging
+out_dir = 'out-shakespeare'
+eval_interval = 5
+eval_iters = 40
+wandb_log = False
+wandb_project = 'shakespeare'
+wandb_run_name = 'ft-' + str(time.time())
+
+# Model and data
+dataset = 'shakespeare'
+init_from = 'gpt2-xl'  # start from largest GPT-2 model
+
+# Training
+# 1 * 32 * 1024 = 32,768 tokens/iter
+# Shakespeare has 301,966 tokens, so 1 epoch ~= 9.2 iters
+batch_size = 1
+gradient_accumulation_steps = 32
+max_iters = 20
+
+# Finetune at constant LR
+learning_rate = 3e-5
+decay_lr = False
+
+# Only save when validation improves
+always_save_checkpoint = False
+```
+
+**Use case**: Transfer learning from pretrained models to specific domains
+
+## Creating Custom Configs
+
+### Basic Template
+
+Create a new Python file in the `config/` directory:
+
+```python
+# my_custom_config.py
+
+# Output directory
+out_dir = 'out-my-experiment'
+
+# Model architecture
+n_layer = 12
+n_head = 12
+n_embd = 768
+dropout = 0.1
+
+# Training hyperparameters
+batch_size = 32
+block_size = 512
+learning_rate = 3e-4
+max_iters = 10000
+
+# Evaluation
+eval_interval = 500
+eval_iters = 100
+
+# Logging
+wandb_log = True
+wandb_project = 'my-project'
+wandb_run_name = 'my-experiment'
+```
+
+### Configuration Categories
+
+#### I/O Settings
+
+```python
+out_dir = 'out'                    # checkpoint output directory
+eval_interval = 2000                # how often to evaluate
+log_interval = 1                    # how often to log training metrics
+eval_iters = 200                    # number of iterations for evaluation
+eval_only = False                   # exit after first eval
+always_save_checkpoint = True       # save checkpoint after each eval
+init_from = 'scratch'              # 'scratch', 'resume', or 'gpt2*'
+```
+
+#### Data Settings
+
+```python
+dataset = 'openwebtext'            # dataset name
+gradient_accumulation_steps = 40   # simulate larger batch sizes
+batch_size = 12                     # micro-batch size
+block_size = 1024                   # sequence length (context window)
+```
+
+#### Model Architecture
+
+```python
+n_layer = 12                        # number of transformer layers
+n_head = 12                         # number of attention heads
+n_embd = 768                        # embedding dimension
+dropout = 0.0                       # dropout rate (0 for pretraining)
+bias = False                        # use bias in LayerNorm and Linear
+```
+
+#### Optimizer Settings
+
+```python
+learning_rate = 6e-4                # maximum learning rate
+max_iters = 600000                  # total training iterations
+weight_decay = 1e-1                 # AdamW weight decay
+beta1 = 0.9                         # AdamW beta1
+beta2 = 0.95                        # AdamW beta2
+grad_clip = 1.0                     # gradient clipping (0 to disable)
+```
+
+#### Learning Rate Schedule
+
+```python
+decay_lr = True                     # enable LR decay
+warmup_iters = 2000                 # warmup steps
+lr_decay_iters = 600000             # decay duration (usually = max_iters)
+min_lr = 6e-5                       # minimum LR (usually = learning_rate/10)
+```
+
+#### Weights & Biases
+
+```python
+wandb_log = False                   # enable W&B logging
+wandb_project = 'owt'              # W&B project name
+wandb_run_name = 'gpt2'            # W&B run name
+```
+
+#### System Settings
+
+```python
+device = 'cuda'                     # 'cpu', 'cuda', 'cuda:0', 'mps', etc.
+dtype = 'bfloat16'                 # 'float32', 'bfloat16', 'float16'
+compile = True                      # use PyTorch 2.0 compilation
+backend = 'nccl'                    # DDP backend: 'nccl', 'gloo'
+```
+
+## Best Practices
+
+### 1. Start from Existing Configs
+
+Copy and modify an existing config file that matches your use case:
+- Small experiments: `train_shakespeare_char.py`
+- Large-scale training: `train_gpt2.py`
+- Fine-tuning: `finetune_shakespeare.py`
+
+### 2. Use Meaningful Names
+
+Name your config files descriptively:
+```
+config/train_mydata_small.py
+config/train_mydata_large.py
+config/finetune_mydomain.py
+config/eval_mymodel.py
+```
+
+### 3. Document Your Configs
+
+Add comments explaining parameter choices:
+```python
+# Using smaller batch size due to memory constraints
+batch_size = 8
+
+# Higher learning rate works well for this small model
+learning_rate = 1e-3
+
+# Frequent eval since dataset is small and trains quickly
+eval_interval = 100
+```
+
+### 4. Calculate Token Throughput
+
+Document your effective batch size in tokens:
+```python
+# Effective batch size calculation:
+# batch_size * block_size * gradient_accumulation_steps * num_gpus
+# = 12 * 1024 * 40 * 8 = 3,932,160 tokens/iteration
+batch_size = 12
+block_size = 1024
+gradient_accumulation_steps = 40  # for 8 GPUs
+```
+
+### 5. Version Control Your Configs
+
+Keep config files in version control to track experimental parameters and reproduce results.
+
+## Examples
+
+### Example 1: Quick Local Training
+
+```bash
+# Train small model on Shakespeare
+python train.py config/train_shakespeare_char.py
+
+# Override to run on CPU
+python train.py config/train_shakespeare_char.py --device=cpu --compile=False
+```
+
+### Example 2: Multi-GPU Training
+
+```bash
+# Train GPT-2 on 8 GPUs with custom learning rate
+torchrun --standalone --nproc_per_node=8 train.py \
+  config/train_gpt2.py \
+  --learning_rate=5e-4 \
+  --wandb_run_name=gpt2-lr5e4
+```
+
+### Example 3: Evaluation Only
+
+```bash
+# Evaluate GPT-2 models
+python train.py config/eval_gpt2.py
+python train.py config/eval_gpt2_medium.py
+python train.py config/eval_gpt2_large.py
+python train.py config/eval_gpt2_xl.py
+```
+
+### Example 4: Custom Fine-tuning
+
+```python
+# config/finetune_custom.py
+import time
+
+out_dir = 'out-custom-finetune'
+dataset = 'my_dataset'
+init_from = 'gpt2'  # start from pretrained GPT-2
+
+# Small batch for fine-tuning
+batch_size = 4
+gradient_accumulation_steps = 8
+max_iters = 1000
+
+# Conservative learning rate for fine-tuning
+learning_rate = 1e-5
+decay_lr = False
+
+# Save best checkpoints only
+always_save_checkpoint = False
+
+# Enable logging
+wandb_log = True
+wandb_project = 'my-project'
+wandb_run_name = f'finetune-{time.time()}'
+```
+
+```bash
+python train.py config/finetune_custom.py
+```
+
+## Implementation Details
+
+The configuration system is implemented in `configurator.py:1` and works by:
+
+1. **Scanning command-line arguments** (`configurator.py:20`) for config files and overrides
+2. **Executing config files** (`configurator.py:28`) to update the global namespace
+3. **Parsing overrides** (`configurator.py:30`) using `literal_eval()` for type safety
+4. **Type checking** (`configurator.py:42`) to ensure overrides match default types
+5. **Updating globals** (`configurator.py:45`) with the final configuration values
+
+The system in `train.py:76` collects all configuration keys before loading, then creates a config dictionary (`train.py:78`) for logging and checkpointing.

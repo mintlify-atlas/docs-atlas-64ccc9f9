@@ -1,0 +1,227 @@
+---
+title: "GPT"
+description: "Main GPT model class implementing the transformer language model"
+---
+
+## Overview
+
+The `GPT` class is the main model implementation that combines all components into a complete transformer language model. It handles initialization, forward passes, training optimization, and text generation.
+
+## Constructor
+
+### `GPT(config)`
+
+Initializes a GPT model with the specified configuration.
+
+<ParamField path="config" type="GPTConfig" required>
+  Configuration object containing model hyperparameters (vocab_size, block_size, n_layer, n_head, n_embd, dropout, bias)
+</ParamField>
+
+```python
+from model import GPT, GPTConfig
+
+# Create a GPT model with custom configuration
+config = GPTConfig(
+    block_size=1024,
+    vocab_size=50304,
+    n_layer=12,
+    n_head=12,
+    n_embd=768
+)
+model = GPT(config)
+```
+
+## Methods
+
+### `forward(idx, targets=None)`
+
+Performs a forward pass through the model.
+
+<ParamField path="idx" type="torch.Tensor" required>
+  Input token indices of shape `(batch_size, sequence_length)`
+</ParamField>
+
+<ParamField path="targets" type="torch.Tensor">
+  Target token indices for loss calculation. If provided, loss will be computed. Shape: `(batch_size, sequence_length)`
+</ParamField>
+
+**Returns:** `Tuple[torch.Tensor, Optional[torch.Tensor]]`
+- `logits`: Model predictions of shape `(batch_size, sequence_length, vocab_size)` or `(batch_size, 1, vocab_size)` during inference
+- `loss`: Cross-entropy loss if targets are provided, otherwise `None`
+
+```python
+import torch
+
+# Training mode with loss calculation
+idx = torch.randint(0, 50304, (4, 128))  # batch_size=4, seq_len=128
+targets = torch.randint(0, 50304, (4, 128))
+logits, loss = model(idx, targets)
+
+# Inference mode
+with torch.no_grad():
+    logits, _ = model(idx)
+```
+
+### `get_num_params(non_embedding=True)`
+
+Returns the total number of parameters in the model.
+
+<ParamField path="non_embedding" type="bool" default="True">
+  If True, excludes position embedding parameters from the count (since they're not used in the final layer)
+</ParamField>
+
+**Returns:** `int` - Number of parameters
+
+```python
+total_params = model.get_num_params()
+print(f"Model has {total_params:,} parameters")
+```
+
+### `crop_block_size(block_size)`
+
+Reduces the model's context window size by cropping position embeddings and attention masks.
+
+<ParamField path="block_size" type="int" required>
+  New block size (must be <= current block_size)
+</ParamField>
+
+```python
+# Reduce context window from 1024 to 512
+model.crop_block_size(512)
+```
+
+### `from_pretrained(model_type, override_args=None)` (classmethod)
+
+Loads a pretrained GPT-2 model from HuggingFace transformers.
+
+<ParamField path="model_type" type="str" required>
+  One of: `'gpt2'` (124M), `'gpt2-medium'` (350M), `'gpt2-large'` (774M), `'gpt2-xl'` (1558M)
+</ParamField>
+
+<ParamField path="override_args" type="dict">
+  Optional dictionary to override configuration. Currently only `'dropout'` can be overridden
+</ParamField>
+
+**Returns:** `GPT` - Pretrained model instance
+
+```python
+# Load pretrained GPT-2 small
+model = GPT.from_pretrained('gpt2')
+
+# Load with custom dropout
+model = GPT.from_pretrained('gpt2-medium', override_args={'dropout': 0.1})
+```
+
+### `configure_optimizers(weight_decay, learning_rate, betas, device_type)`
+
+Creates an AdamW optimizer with appropriate parameter groups for weight decay.
+
+<ParamField path="weight_decay" type="float" required>
+  Weight decay coefficient for regularization
+</ParamField>
+
+<ParamField path="learning_rate" type="float" required>
+  Learning rate for the optimizer
+</ParamField>
+
+<ParamField path="betas" type="Tuple[float, float]" required>
+  Adam beta parameters (beta1, beta2)
+</ParamField>
+
+<ParamField path="device_type" type="str" required>
+  Device type ('cuda' or 'cpu'). Used to enable fused AdamW on CUDA
+</ParamField>
+
+**Returns:** `torch.optim.AdamW` - Configured optimizer
+
+```python
+optimizer = model.configure_optimizers(
+    weight_decay=0.1,
+    learning_rate=6e-4,
+    betas=(0.9, 0.95),
+    device_type='cuda'
+)
+```
+
+### `estimate_mfu(fwdbwd_per_iter, dt)`
+
+Estimates Model FLOPs Utilization (MFU) relative to A100 bfloat16 peak performance.
+
+<ParamField path="fwdbwd_per_iter" type="int" required>
+  Number of forward-backward passes per iteration (typically batch_size / gradient_accumulation_steps)
+</ParamField>
+
+<ParamField path="dt" type="float" required>
+  Time taken for the iteration in seconds
+</ParamField>
+
+**Returns:** `float` - MFU ratio (0.0 to 1.0, where 1.0 = 312 TFLOPS for A100)
+
+```python
+import time
+
+start = time.time()
+logits, loss = model(idx, targets)
+loss.backward()
+dt = time.time() - start
+
+mfu = model.estimate_mfu(fwdbwd_per_iter=1, dt=dt)
+print(f"MFU: {mfu*100:.2f}%")
+```
+
+### `generate(idx, max_new_tokens, temperature=1.0, top_k=None)`
+
+Generates new tokens autoregressively given a conditioning sequence.
+
+<ParamField path="idx" type="torch.Tensor" required>
+  Conditioning sequence of token indices, shape `(batch_size, sequence_length)`
+</ParamField>
+
+<ParamField path="max_new_tokens" type="int" required>
+  Number of new tokens to generate
+</ParamField>
+
+<ParamField path="temperature" type="float" default="1.0">
+  Sampling temperature. Higher values (>1.0) increase randomness, lower values (<1.0) make output more deterministic
+</ParamField>
+
+<ParamField path="top_k" type="int">
+  If set, only sample from the top k most likely tokens
+</ParamField>
+
+**Returns:** `torch.Tensor` - Generated sequence including the input, shape `(batch_size, sequence_length + max_new_tokens)`
+
+```python
+import torch
+
+model.eval()
+
+# Generate 100 tokens from a prompt
+prompt = torch.tensor([[1, 2, 3, 4, 5]])  # Starting sequence
+generated = model.generate(
+    prompt,
+    max_new_tokens=100,
+    temperature=0.8,
+    top_k=50
+)
+
+print(f"Generated shape: {generated.shape}")  # (1, 105)
+```
+
+## Model Architecture
+
+The GPT model consists of:
+- **Token embeddings** (`wte`): Maps token indices to embeddings
+- **Position embeddings** (`wpe`): Adds positional information
+- **Transformer blocks** (`h`): Stack of `n_layer` transformer blocks
+- **Layer normalization** (`ln_f`): Final layer norm before output
+- **Language model head** (`lm_head`): Projects to vocabulary logits (weight-tied with token embeddings)
+
+```python
+# Access model components
+token_emb = model.transformer.wte
+pos_emb = model.transformer.wpe
+blocks = model.transformer.h
+final_norm = model.transformer.ln_f
+lm_head = model.lm_head
+```

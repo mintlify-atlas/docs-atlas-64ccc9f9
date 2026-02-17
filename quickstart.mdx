@@ -1,80 +1,248 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: "Quick Start"
+description: "Train your first GPT model in minutes"
 ---
 
-## Get started in three steps
+Get up and running with nanoGPT by training a character-level GPT on Shakespeare's works. This tutorial will have you generating text in under 5 minutes.
 
-Get your documentation site running locally and make your first customization.
+## Character-Level Shakespeare Training
 
-### Step 1: Set up your local environment
+This is the fastest way to experience nanoGPT and see it in action. We'll train a small GPT model to generate Shakespeare-style text.
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
+<Steps>
+  <Step title="Prepare the Dataset">
+    Download and prepare the Shakespeare dataset (a single 1MB text file):
     
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
+    ```bash
+    python data/shakespeare_char/prepare.py
+    ```
     
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
-
-### Step 2: Deploy your changes
-
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
+    This creates `train.bin` and `val.bin` in the `data/shakespeare_char/` directory, converting the raw text into a stream of integers for training.
     
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+    <Tip>
+    The preparation script runs in seconds and requires no GPU.
+    </Tip>
+  </Step>
+  
+  <Step title="Train the Model">
+    Now train your GPT model. The command depends on your hardware:
+    
+    <CodeGroup>
+    ```bash GPU (NVIDIA)
+    python train.py config/train_shakespeare_char.py
+    ```
+    
+    ```bash Apple Silicon (M1/M2/M3)
+    python train.py config/train_shakespeare_char.py --device=mps
+    ```
+    
+    ```bash CPU
+    python train.py config/train_shakespeare_char.py --device=cpu --compile=False --eval_iters=20 --log_interval=1 --block_size=64 --batch_size=12 --n_layer=4 --n_head=4 --n_embd=128 --max_iters=2000 --lr_decay_iters=2000 --dropout=0.0
+    ```
+    </CodeGroup>
+    
+    ### Training Details
+    
+    **GPU Training** (using config defaults):
+    - Model: 6-layer Transformer, 6 heads, 384 embedding dimensions
+    - Context size: 256 characters
+    - Batch size: 64
+    - Training time: ~3 minutes on A100
+    - Expected validation loss: ~1.47
+    
+    **CPU Training** (reduced model):
+    - Model: 4-layer Transformer, 4 heads, 128 embedding dimensions
+    - Context size: 64 characters
+    - Batch size: 12
+    - Training time: ~3 minutes
+    - Expected validation loss: ~1.88
+    
+    <Note>
+    During training, you'll see periodic output showing:
+    - Iteration number
+    - Training and validation loss
+    - Tokens per second
+    - Time remaining
+    </Note>
+    
+    Model checkpoints are saved to `out-shakespeare-char/` directory.
+  </Step>
+  
+  <Step title="Generate Samples">
+    Once training completes, generate Shakespeare-style text from your trained model:
+    
+    <CodeGroup>
+    ```bash GPU
+    python sample.py --out_dir=out-shakespeare-char
+    ```
+    
+    ```bash CPU
+    python sample.py --out_dir=out-shakespeare-char --device=cpu
+    ```
+    </CodeGroup>
+    
+    ### Example Output (GPU-trained model)
+    
+    ```text
+    ANGELO:
+    And cowards it be strawn to my bed,
+    And thrust the gates of my threats,
+    Because he that ale away, and hang'd
+    An one with him.
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+    DUKE VINCENTIO:
+    I thank your eyes against it.
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+    DUKE VINCENTIO:
+    Then will answer him to save the malm:
+    And what have you tyrannous shall do this?
 
-### Step 3: Go live
+    DUKE VINCENTIO:
+    If you have done evils of all disposition
+    To end his power, the day of thrust for a common men
+    That I leave, to fight with over-liking
+    Hasting in a roseman.
+    ```
+    
+    Not bad for a character-level model after 3 minutes of training!
+    
+    ### Example Output (CPU-trained model)
+    
+    ```text
+    GLEORKEN VINGHARD III:
+    Whell's the couse, the came light gacks,
+    And the for mought you in Aut fries the not high shee
+    bot thou the sought bechive in that to doth groan you,
+    No relving thee post mose the wear
+    ```
+    
+    <Tip>
+    For better results, try finetuning a pretrained GPT-2 model instead of training from scratch. See the finetuning guide for details.
+    </Tip>
+  </Step>
+</Steps>
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+## Understanding the Configuration
 
-## Next steps
+The training uses settings from `config/train_shakespeare_char.py`. Key parameters:
 
-Now that you have your docs running, explore these key features:
+```python
+# Model architecture
+n_layer = 6              # Number of transformer layers
+n_head = 6               # Number of attention heads
+n_embd = 384             # Embedding dimension
+block_size = 256         # Context length (characters)
+
+# Training
+batch_size = 64          # Batch size
+max_iters = 5000         # Training iterations
+learning_rate = 1e-3     # Learning rate
+dropout = 0.2            # Dropout rate
+
+# Output
+out_dir = 'out-shakespeare-char'  # Checkpoint directory
+```
+
+## Customizing Your Training
+
+You can override any config parameter from the command line:
+
+```bash
+python train.py config/train_shakespeare_char.py \
+  --batch_size=32 \
+  --max_iters=10000 \
+  --learning_rate=5e-4 \
+  --n_layer=8
+```
+
+<Warning>
+**Memory constraints**: If you run out of memory, try:
+- Reducing `--batch_size`
+- Reducing `--block_size` (context length)
+- Reducing `--n_layer`, `--n_head`, or `--n_embd` (model size)
+</Warning>
+
+## Sampling Options
+
+Generate samples with different options:
+
+```bash
+# Generate 5 samples with 500 tokens each
+python sample.py --out_dir=out-shakespeare-char --num_samples=5 --max_new_tokens=500
+
+# Start with a custom prompt
+python sample.py --out_dir=out-shakespeare-char --start="ROMEO:"
+
+# Use a prompt from a file
+python sample.py --out_dir=out-shakespeare-char --start=FILE:prompt.txt
+```
+
+## Training Progress
+
+During training, you'll see output like this:
+
+```text
+step 0: train loss 4.2322, val loss 4.2391
+step 10: train loss 2.8134, val loss 2.8245
+step 100: train loss 1.6892, val loss 1.7234
+step 250: train loss 1.4891, val loss 1.5123
+step 500: train loss 1.4123, val loss 1.4789
+step 1000: train loss 1.3456, val loss 1.4512
+step 2000: train loss 1.2891, val loss 1.4289
+step 5000: train loss 1.2234, val loss 1.4697
+```
+
+The validation loss indicates how well your model generalizes to unseen data. Lower is better.
+
+## Next Steps
 
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Reproducing GPT-2" icon="brain">
+    Learn how to reproduce GPT-2 results on OpenWebText
+  </Card>
+  
+  <Card title="Finetuning" icon="wand-magic-sparkles">
+    Finetune pretrained GPT-2 models on your own data
+  </Card>
+  
+  <Card title="Sampling & Inference" icon="robot">
+    Advanced sampling techniques and using pretrained models
+  </Card>
+  
+  <Card title="Distributed Training" icon="server">
+    Scale training across multiple GPUs and nodes
+  </Card>
 </CardGroup>
 
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Training is too slow">
+    - Enable compilation: Remove `--compile=False` if you're using it
+    - Use GPU instead of CPU
+    - On Apple Silicon, use `--device=mps`
+    - Reduce `eval_iters` for faster evaluation: `--eval_iters=20`
+  </Accordion>
+  
+  <Accordion title="Out of memory errors">
+    - Reduce batch size: `--batch_size=32` or lower
+    - Reduce context length: `--block_size=128`
+    - Reduce model size: `--n_layer=4 --n_head=4 --n_embd=256`
+  </Accordion>
+  
+  <Accordion title="torch.compile errors">
+    PyTorch 2.0's `torch.compile()` is not available on all platforms (e.g., Windows).
+    
+    Disable it with: `--compile=False`
+  </Accordion>
+  
+  <Accordion title="Poor sample quality">
+    - Train longer: Increase `--max_iters`
+    - Use a larger model: Increase `--n_layer`, `--n_head`, `--n_embd`
+    - Try finetuning GPT-2 instead of training from scratch
+  </Accordion>
+</AccordionGroup>
+
+<Tip>
+For more help and discussions, join the **#nanoGPT** channel on the [Andrej Karpathy Discord](https://discord.gg/3zy8kqD9Cp).
+</Tip>

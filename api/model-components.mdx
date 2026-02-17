@@ -1,0 +1,270 @@
+---
+title: "Model Components"
+description: "Core building blocks of the GPT transformer architecture"
+---
+
+## Overview
+
+The GPT model is composed of several key components that work together to form the transformer architecture. These include the attention mechanism, feed-forward network, transformer blocks, and layer normalization.
+
+## CausalSelfAttention
+
+Implements multi-head causal self-attention with optional Flash Attention support.
+
+### Constructor
+
+```python
+CausalSelfAttention(config)
+```
+
+<ParamField path="config" type="GPTConfig" required>
+  Configuration object. Uses `n_embd`, `n_head`, `bias`, `dropout`, and `block_size` fields.
+</ParamField>
+
+### Forward Pass
+
+```python
+forward(x)
+```
+
+<ParamField path="x" type="torch.Tensor" required>
+  Input tensor of shape `(batch_size, sequence_length, n_embd)`
+</ParamField>
+
+**Returns:** `torch.Tensor` - Output tensor of shape `(batch_size, sequence_length, n_embd)`
+
+### Features
+
+- **Multi-head attention**: Splits embedding dimension across `n_head` attention heads
+- **Causal masking**: Ensures tokens can only attend to previous tokens (autoregressive)
+- **Flash Attention**: Automatically uses optimized CUDA kernels when PyTorch >= 2.0
+- **Dropout**: Applied to attention weights and residual connection
+
+### Architecture
+
+- Input projection (`c_attn`): Linear layer mapping `n_embd` → `3 * n_embd` (for Q, K, V)
+- Output projection (`c_proj`): Linear layer mapping `n_embd` → `n_embd`
+- Attention and residual dropout layers
+
+### Usage Example
+
+```python
+import torch
+from model import CausalSelfAttention, GPTConfig
+
+config = GPTConfig(n_embd=768, n_head=12, dropout=0.1)
+attn = CausalSelfAttention(config)
+
+x = torch.randn(2, 32, 768)  # (batch=2, seq_len=32, embd=768)
+output = attn(x)
+print(output.shape)  # torch.Size([2, 32, 768])
+```
+
+## MLP
+
+Feed-forward neural network with GELU activation.
+
+### Constructor
+
+```python
+MLP(config)
+```
+
+<ParamField path="config" type="GPTConfig" required>
+  Configuration object. Uses `n_embd`, `bias`, and `dropout` fields.
+</ParamField>
+
+### Forward Pass
+
+```python
+forward(x)
+```
+
+<ParamField path="x" type="torch.Tensor" required>
+  Input tensor of shape `(batch_size, sequence_length, n_embd)`
+</ParamField>
+
+**Returns:** `torch.Tensor` - Output tensor of shape `(batch_size, sequence_length, n_embd)`
+
+### Architecture
+
+- Expansion layer (`c_fc`): Linear `n_embd` → `4 * n_embd`
+- GELU activation
+- Projection layer (`c_proj`): Linear `4 * n_embd` → `n_embd`
+- Dropout applied to output
+
+### Usage Example
+
+```python
+import torch
+from model import MLP, GPTConfig
+
+config = GPTConfig(n_embd=768, dropout=0.1)
+mlp = MLP(config)
+
+x = torch.randn(2, 32, 768)
+output = mlp(x)
+print(output.shape)  # torch.Size([2, 32, 768])
+```
+
+## Block
+
+A single transformer block combining attention and feed-forward layers with residual connections.
+
+### Constructor
+
+```python
+Block(config)
+```
+
+<ParamField path="config" type="GPTConfig" required>
+  Configuration object passed to attention and MLP sublayers
+</ParamField>
+
+### Forward Pass
+
+```python
+forward(x)
+```
+
+<ParamField path="x" type="torch.Tensor" required>
+  Input tensor of shape `(batch_size, sequence_length, n_embd)`
+</ParamField>
+
+**Returns:** `torch.Tensor` - Output tensor of shape `(batch_size, sequence_length, n_embd)`
+
+### Architecture
+
+Follows the standard transformer block design with pre-normalization:
+
+1. **Attention sublayer**: `x = x + attention(layernorm(x))`
+2. **MLP sublayer**: `x = x + mlp(layernorm(x))`
+
+### Components
+
+- `ln_1`: LayerNorm before attention
+- `attn`: CausalSelfAttention layer
+- `ln_2`: LayerNorm before MLP
+- `mlp`: MLP layer
+
+### Usage Example
+
+```python
+import torch
+from model import Block, GPTConfig
+
+config = GPTConfig(n_embd=768, n_head=12)
+block = Block(config)
+
+x = torch.randn(2, 32, 768)
+output = block(x)
+print(output.shape)  # torch.Size([2, 32, 768])
+```
+
+## LayerNorm
+
+Layer normalization with optional bias parameter.
+
+### Constructor
+
+```python
+LayerNorm(ndim, bias)
+```
+
+<ParamField path="ndim" type="int" required>
+  Dimensionality of the input (typically `n_embd`)
+</ParamField>
+
+<ParamField path="bias" type="bool" required>
+  Whether to include a bias parameter. Set to `False` for slightly better performance.
+</ParamField>
+
+### Forward Pass
+
+```python
+forward(input)
+```
+
+<ParamField path="input" type="torch.Tensor" required>
+  Input tensor to normalize
+</ParamField>
+
+**Returns:** `torch.Tensor` - Normalized tensor with same shape as input
+
+### Implementation Details
+
+- Uses `F.layer_norm` with epsilon=1e-5
+- Learnable `weight` parameter (initialized to ones)
+- Optional learnable `bias` parameter (initialized to zeros)
+
+### Usage Example
+
+```python
+import torch
+from model import LayerNorm
+
+ln = LayerNorm(ndim=768, bias=True)
+
+x = torch.randn(2, 32, 768)
+output = ln(x)
+print(output.shape)  # torch.Size([2, 32, 768])
+```
+
+## Component Hierarchy
+
+The components are organized hierarchically:
+
+```
+GPT
+├── Embedding (wte)
+├── Embedding (wpe)
+├── Dropout
+├── ModuleList of Blocks
+│   └── Block (x n_layer)
+│       ├── LayerNorm (ln_1)
+│       ├── CausalSelfAttention
+│       │   ├── Linear (c_attn)
+│       │   ├── Linear (c_proj)
+│       │   └── Dropout layers
+│       ├── LayerNorm (ln_2)
+│       └── MLP
+│           ├── Linear (c_fc)
+│           ├── GELU
+│           ├── Linear (c_proj)
+│           └── Dropout
+├── LayerNorm (ln_f)
+└── Linear (lm_head)
+```
+
+## Complete Example
+
+```python
+import torch
+from model import GPT, GPTConfig
+
+# Create model
+config = GPTConfig(
+    block_size=256,
+    vocab_size=50304,
+    n_layer=6,
+    n_head=6,
+    n_embd=384
+)
+model = GPT(config)
+
+# Access components
+first_block = model.transformer.h[0]
+attn_layer = first_block.attn
+mlp_layer = first_block.mlp
+
+# Forward pass through individual components
+x = torch.randn(1, 32, 384)
+normed = first_block.ln_1(x)
+attn_out = attn_layer(normed)
+residual_1 = x + attn_out
+normed_2 = first_block.ln_2(residual_1)
+mlp_out = mlp_layer(normed_2)
+block_out = residual_1 + mlp_out
+
+print(f"Block output shape: {block_out.shape}")  # torch.Size([1, 32, 384])
+```

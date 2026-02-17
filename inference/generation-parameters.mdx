@@ -1,0 +1,303 @@
+---
+title: "Generation Parameters"
+description: "Control text generation quality and randomness"
+---
+
+The `sample.py` script and the `GPT.generate()` method support several parameters to control the quality and randomness of generated text.
+
+## Core Parameters
+
+### max_new_tokens
+
+**Type:** `int`  
+**Default:** `500`
+
+The number of tokens to generate for each sample.
+
+```bash
+python sample.py --max_new_tokens=100
+```
+
+<Info>
+One token is roughly 0.75 words in English. So 500 tokens ≈ 375 words.
+</Info>
+
+### num_samples
+
+**Type:** `int`  
+**Default:** `10`
+
+The number of independent samples to generate.
+
+```bash
+python sample.py --num_samples=5
+```
+
+Each sample starts from the same prompt but will produce different outputs due to the stochastic sampling process.
+
+### start
+
+**Type:** `str`  
+**Default:** `"\n"`
+
+The prompt text to condition the model on.
+
+```bash
+python sample.py --start="Once upon a time"
+```
+
+You can also load a prompt from a file:
+
+```bash
+python sample.py --start=FILE:prompt.txt
+```
+
+Special tokens like `<|endoftext|>` can be used with GPT-2 models:
+
+```bash
+python sample.py --start="<|endoftext|>"
+```
+
+## Sampling Parameters
+
+### temperature
+
+**Type:** `float`  
+**Default:** `0.8`
+
+Controls the randomness of predictions by scaling the logits before sampling.
+
+- `temperature = 1.0` - No change to the model's output distribution
+- `temperature < 1.0` - Less random (sharper distribution, more conservative)
+- `temperature > 1.0` - More random (flatter distribution, more creative)
+
+```bash
+# More conservative sampling
+python sample.py --temperature=0.5
+
+# More creative sampling
+python sample.py --temperature=1.2
+```
+
+<Tabs>
+  <Tab title="Low Temperature (0.5)">
+    **Effect:** More predictable, coherent text. The model picks high-probability tokens more often.
+    
+    **Use when:** You want factual, consistent output or when generating code.
+  </Tab>
+  
+  <Tab title="Medium Temperature (0.8-1.0)">
+    **Effect:** Balanced between creativity and coherence.
+    
+    **Use when:** General text generation, stories, dialogue.
+  </Tab>
+  
+  <Tab title="High Temperature (1.5+)">
+    **Effect:** More random and creative, but potentially less coherent.
+    
+    **Use when:** Brainstorming, creative writing, exploring diverse outputs.
+  </Tab>
+</Tabs>
+
+### top_k
+
+**Type:** `int` or `None`  
+**Default:** `200`
+
+Restricts sampling to the top-k most likely tokens. Tokens outside the top k are given zero probability.
+
+```bash
+# Only consider top 50 tokens
+python sample.py --top_k=50
+
+# Disable top-k filtering (sample from all tokens)
+python sample.py --top_k=None
+```
+
+<Note>
+Top-k sampling helps prevent the model from generating very unlikely tokens while still maintaining diversity. Values between 40-200 work well for most use cases.
+</Note>
+
+## Reproducibility
+
+### seed
+
+**Type:** `int`  
+**Default:** `1337`
+
+Random seed for reproducible generation.
+
+```bash
+python sample.py --seed=42
+```
+
+With the same seed, prompt, and parameters, the model will generate identical outputs across runs.
+
+<Tip>
+Use different seeds to explore the diversity of outputs your model can produce for the same prompt.
+</Tip>
+
+## Model Configuration
+
+### init_from
+
+**Type:** `str`  
+**Default:** `'resume'`
+
+Specifies which model to load.
+
+**Options:**
+- `'resume'` - Load from a checkpoint in `out_dir`
+- `'gpt2'` - Load GPT-2 124M
+- `'gpt2-medium'` - Load GPT-2 350M
+- `'gpt2-large'` - Load GPT-2 774M
+- `'gpt2-xl'` - Load GPT-2 1558M
+
+```bash
+python sample.py --init_from=gpt2-xl
+```
+
+### out_dir
+
+**Type:** `str`  
+**Default:** `'out'`
+
+Directory containing model checkpoints. Only used when `init_from='resume'`.
+
+```bash
+python sample.py --out_dir=out-shakespeare-char
+```
+
+## System Parameters
+
+### device
+
+**Type:** `str`  
+**Default:** `'cuda'`
+
+Device to run inference on.
+
+**Options:**
+- `'cuda'` - NVIDIA GPU (default)
+- `'cpu'` - CPU
+- `'cuda:0'`, `'cuda:1'`, etc. - Specific GPU
+- `'mps'` - Apple Silicon GPU
+
+```bash
+python sample.py --device=cpu
+```
+
+### dtype
+
+**Type:** `str`  
+**Default:** `'bfloat16'` (if supported) or `'float16'`
+
+Floating point precision for inference.
+
+**Options:**
+- `'float32'` - Full precision (slower, most accurate)
+- `'bfloat16'` - Brain float 16 (faster, good accuracy, A100+)
+- `'float16'` - Half precision (fastest, slightly less accurate)
+
+```bash
+python sample.py --dtype=float32
+```
+
+### compile
+
+**Type:** `bool`  
+**Default:** `False`
+
+Use PyTorch 2.0 `torch.compile()` for faster inference.
+
+```bash
+python sample.py --compile=True
+```
+
+<Warning>
+Model compilation is not available on all platforms. Windows and some older systems do not support it.
+</Warning>
+
+## Implementation Details
+
+The `GPT.generate()` method implements autoregressive sampling:
+
+```python
+@torch.no_grad()
+def generate(self, idx, max_new_tokens, temperature=1.0, top_k=None):
+    """
+    Take a conditioning sequence of indices idx (LongTensor of shape (b,t)) 
+    and complete the sequence max_new_tokens times, feeding the predictions 
+    back into the model each time.
+    """
+    for _ in range(max_new_tokens):
+        # Crop context if too long
+        idx_cond = idx if idx.size(1) <= self.config.block_size else idx[:, -self.config.block_size:]
+        
+        # Forward pass
+        logits, _ = self(idx_cond)
+        
+        # Apply temperature
+        logits = logits[:, -1, :] / temperature
+        
+        # Apply top-k filtering
+        if top_k is not None:
+            v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
+            logits[logits < v[:, [-1]]] = -float('Inf')
+        
+        # Sample from distribution
+        probs = F.softmax(logits, dim=-1)
+        idx_next = torch.multinomial(probs, num_samples=1)
+        
+        # Append to sequence
+        idx = torch.cat((idx, idx_next), dim=1)
+    
+    return idx
+```
+
+Key features:
+- **Context window management:** Automatically crops context to `block_size` if sequence grows too long
+- **Temperature scaling:** Applied before softmax to control distribution shape
+- **Top-k filtering:** Sets logits outside top-k to negative infinity
+- **Categorical sampling:** Uses `multinomial` to sample from probability distribution
+
+## Example Configurations
+
+### Conservative, Coherent Output
+
+```bash
+python sample.py \
+    --temperature=0.6 \
+    --top_k=40 \
+    --num_samples=3 \
+    --max_new_tokens=200
+```
+
+### Balanced Generation
+
+```bash
+python sample.py \
+    --temperature=0.8 \
+    --top_k=200 \
+    --num_samples=5 \
+    --max_new_tokens=300
+```
+
+### Creative, Diverse Output
+
+```bash
+python sample.py \
+    --temperature=1.2 \
+    --top_k=None \
+    --num_samples=10 \
+    --max_new_tokens=500
+```
+
+### Deterministic Output
+
+```bash
+python sample.py \
+    --temperature=0.1 \
+    --seed=42 \
+    --num_samples=1
+```

@@ -1,0 +1,460 @@
+---
+title: GPT-2 Reproduction
+description: Reproduce GPT-2 (124M) training results on OpenWebText dataset
+---
+
+## Overview
+
+One of nanoGPT's primary goals is to reproduce OpenAI's GPT-2 (124M parameter) model on the OpenWebText dataset. This guide walks through the complete process of training a GPT-2 scale model from scratch.
+
+<Info>
+  This reproduction takes approximately **4 days** on a single 8×A100 40GB node and achieves a validation loss of ~2.85, matching GPT-2's performance after fine-tuning.
+</Info>
+
+## Prerequisites
+
+### Hardware Requirements
+
+For the full GPT-2 reproduction, you'll need:
+- **Minimum**: 8× A100 40GB GPUs (or equivalent)
+- **Storage**: ~20GB for the dataset
+- **Memory**: Sufficient RAM for data loading (16GB+ recommended)
+
+### Software Dependencies
+
+Install required packages:
+
+```bash
+pip install torch numpy transformers datasets tiktoken wandb tqdm
+```
+
+## Step 1: Prepare the Dataset
+
+### Download and Tokenize OpenWebText
+
+The OpenWebText dataset is an open reproduction of OpenAI's WebText. Prepare it:
+
+```bash
+python data/openwebtext/prepare.py
+```
+
+This script:
+1. Downloads ~54GB of raw text from HuggingFace (8M documents)
+2. Creates a 0.05% validation split
+3. Tokenizes using GPT-2's BPE encoding
+4. Saves binary files: `train.bin` (~17GB) and `val.bin` (~8.5MB)
+
+<Accordion title="View the preparation script">
+```python
+import os
+from tqdm import tqdm
+import numpy as np
+import tiktoken
+from datasets import load_dataset
+
+num_proc = 8  # number of CPU cores for parallel processing
+enc = tiktoken.get_encoding("gpt2")
+
+if __name__ == '__main__':
+    # Load OpenWebText dataset (~8M documents)
+    dataset = load_dataset("openwebtext", num_proc=num_proc)
+    
+    # Create 99.95% train / 0.05% val split
+    split_dataset = dataset["train"].train_test_split(
+        test_size=0.0005, seed=2357, shuffle=True
+    )
+    split_dataset['val'] = split_dataset.pop('test')
+    
+    # Tokenize with GPT-2 BPE
+    def process(example):
+        ids = enc.encode_ordinary(example['text'])
+        ids.append(enc.eot_token)  # add end-of-text token
+        out = {'ids': ids, 'len': len(ids)}
+        return out
+    
+    tokenized = split_dataset.map(
+        process,
+        remove_columns=['text'],
+        desc="tokenizing the splits",
+        num_proc=num_proc,
+    )
+    
+    # Write to binary files
+    for split, dset in tokenized.items():
+        arr_len = np.sum(dset['len'], dtype=np.uint64)
+        filename = os.path.join(os.path.dirname(__file__), f'{split}.bin')
+        dtype = np.uint16  # GPT-2 vocab is 50257, fits in uint16
+        arr = np.memmap(filename, dtype=dtype, mode='w+', shape=(arr_len,))
+        
+        total_batches = 1024
+        idx = 0
+        for batch_idx in tqdm(range(total_batches), desc=f'writing {filename}'):
+            batch = dset.shard(
+                num_shards=total_batches, 
+                index=batch_idx, 
+                contiguous=True
+            ).with_format('numpy')
+            arr_batch = np.concatenate(batch['ids'])
+            arr[idx : idx + len(arr_batch)] = arr_batch
+            idx += len(arr_batch)
+        arr.flush()
+
+# Final dataset stats:
+# train.bin: ~17GB, ~9B tokens
+# val.bin: ~8.5MB, ~4M tokens
+```
+</Accordion>
+
+<Warning>
+  The dataset preparation downloads 54GB and processes for several hours. Ensure you have sufficient disk space and bandwidth.
+</Warning>
+
+### Dataset Statistics
+
+After preparation:
+- **Training set**: 9,035,582,198 tokens (~9B tokens)
+- **Validation set**: 4,434,897 tokens (~4M tokens)
+- **Vocabulary**: 50,257 BPE tokens (GPT-2 tokenizer)
+
+## Step 2: Configure Training
+
+The `config/train_gpt2.py` file contains hyperparameters for reproducing GPT-2:
+
+```python
+wandb_log = True
+wandb_project = 'owt'
+wandb_run_name = 'gpt2-124M'
+
+# Batch size calculations:
+# 12 batch_size * 1024 block_size * 5 gradaccum * 8 GPUs = 491,520 tokens/iter
+batch_size = 12
+block_size = 1024
+gradient_accumulation_steps = 5 * 8  # 40 steps
+
+# Total number of tokens: 300B
+max_iters = 600000
+lr_decay_iters = 600000
+
+# Evaluation
+eval_interval = 1000
+eval_iters = 200
+log_interval = 10
+
+# Regularization
+weight_decay = 1e-1
+```
+
+### Effective Batch Size
+
+The configuration simulates a batch size of **~0.5M tokens**:
+
+```
+12 (batch_size) × 1024 (block_size) × 40 (gradient_accumulation_steps) × 8 (GPUs)
+= 491,520 tokens per iteration
+```
+
+### Training Duration
+
+Total tokens processed:
+```
+600,000 iterations × 491,520 tokens/iter ≈ 300B tokens
+```
+
+This follows the Chinchilla scaling laws for a 124M parameter model.
+
+## Step 3: Launch Training
+
+### Single Node (8 GPUs)
+
+On a single node with 8 GPUs:
+
+```bash
+torchrun --standalone --nproc_per_node=8 train.py config/train_gpt2.py
+```
+
+This will:
+- Initialize 8 training processes (one per GPU)
+- Use NCCL backend for GPU communication
+- Enable Distributed Data Parallel (DDP)
+- Run for approximately 4 days
+
+### Multi-Node Training
+
+For even faster training across multiple nodes:
+
+**Master node (IP: 123.456.123.456):**
+```bash
+torchrun \
+  --nproc_per_node=8 \
+  --nnodes=2 \
+  --node_rank=0 \
+  --master_addr=123.456.123.456 \
+  --master_port=1234 \
+  train.py config/train_gpt2.py
+```
+
+**Worker node:**
+```bash
+torchrun \
+  --nproc_per_node=8 \
+  --nnodes=2 \
+  --node_rank=1 \
+  --master_addr=123.456.123.456 \
+  --master_port=1234 \
+  train.py config/train_gpt2.py
+```
+
+<Warning>
+  If you don't have Infiniband, prepend `NCCL_IB_DISABLE=1` to avoid slow communication:
+  ```bash
+  NCCL_IB_DISABLE=1 torchrun --standalone --nproc_per_node=8 train.py config/train_gpt2.py
+  ```
+</Warning>
+
+## Model Architecture
+
+The GPT-2 (124M) architecture (defined in `train.py` defaults):
+
+```python
+n_layer = 12        # Number of transformer layers
+n_head = 12         # Number of attention heads
+n_embd = 768        # Embedding dimension
+block_size = 1024   # Context length
+bias = False        # No bias in LayerNorm/Linear
+dropout = 0.0       # No dropout for pretraining
+```
+
+### Parameter Count
+
+| Component | Parameters |
+|-----------|------------|
+| Token embeddings | 50257 × 768 = 38.6M |
+| Position embeddings | 1024 × 768 = 0.8M |
+| 12 Transformer layers | ~7.0M each = 84M |
+| Layer norm + Output | 0.6M |
+| **Total** | **~124M** |
+
+## Training Hyperparameters
+
+The default configuration (from `train.py`):
+
+```python
+# Optimizer (AdamW)
+learning_rate = 6e-4      # Max learning rate
+weight_decay = 1e-1       # L2 regularization
+beta1 = 0.9               # Adam beta1
+beta2 = 0.95              # Adam beta2
+grad_clip = 1.0           # Gradient clipping
+
+# Learning rate schedule (cosine with warmup)
+warmup_iters = 2000       # Linear warmup steps
+lr_decay_iters = 600000   # Cosine decay duration
+min_lr = 6e-5             # Minimum LR (10% of max)
+
+# Training
+max_iters = 600000        # Total iterations
+dtype = 'bfloat16'        # Mixed precision (if supported)
+compile = True            # PyTorch 2.0 compilation
+```
+
+### Learning Rate Schedule
+
+The training uses cosine decay with linear warmup:
+
+```python
+def get_lr(it):
+    # 1) Linear warmup for warmup_iters steps
+    if it < warmup_iters:
+        return learning_rate * (it + 1) / (warmup_iters + 1)
+    # 2) If beyond decay period, return min LR
+    if it > lr_decay_iters:
+        return min_lr
+    # 3) Cosine decay
+    decay_ratio = (it - warmup_iters) / (lr_decay_iters - warmup_iters)
+    coeff = 0.5 * (1.0 + math.cos(math.pi * decay_ratio))
+    return min_lr + coeff * (learning_rate - min_lr)
+```
+
+## Monitoring Progress
+
+### Console Output
+
+```bash
+tokens per iteration will be: 491,520
+found vocab_size = 50304 (inside data/openwebtext/meta.pkl)
+Initializing a new model from scratch
+number of parameters: 124.44M
+compiling the model... (takes a ~minute)
+step 0: train loss 10.9844, val loss 10.9849
+iter 0: loss 10.9844, time 253.45ms, mfu 0.00%
+iter 10: loss 9.2341, time 142.67ms, mfu 23.45%
+iter 1000: loss 3.2891, time 138.23ms, mfu 45.67%
+saving checkpoint to out
+step 1000: train loss 3.2156, val loss 3.3421
+```
+
+### Key Metrics
+
+- **train/val loss** - Cross-entropy loss (target: ~2.85)
+- **mfu (Model FLOPS Utilization)** - Efficiency metric (higher is better)
+- **time** - Iteration time in milliseconds
+- **tokens/iter** - Tokens processed per iteration
+
+### Weights & Biases Logging
+
+The configuration enables W&B by default. You'll see:
+- Loss curves (train/val)
+- Learning rate schedule
+- Model FLOPS utilization
+- Gradient norms
+- Iteration timing
+
+## Expected Results
+
+### Training Loss Curve
+
+Expected progression:
+- **Iteration 0**: Loss ~11.0 (random initialization)
+- **Iteration 10k**: Loss ~4.0
+- **Iteration 100k**: Loss ~3.2
+- **Iteration 300k**: Loss ~2.95
+- **Iteration 600k**: Loss ~2.85 (target)
+
+### Validation Loss
+
+Final validation loss should be around **2.85**, which matches GPT-2's performance when fine-tuned on OpenWebText (GPT-2 gets ~3.11 on OWT without fine-tuning due to domain gap).
+
+### Checkpoints
+
+Checkpoints are saved to `out/` directory:
+- `ckpt.pt` - Latest checkpoint (model, optimizer, iteration state)
+
+To resume training:
+```bash
+python train.py config/train_gpt2.py --init_from=resume
+```
+
+## Baseline Comparisons
+
+OpenAI GPT-2 checkpoints on OpenWebText:
+
+| Model | Parameters | Train Loss | Val Loss |
+|-------|------------|------------|----------|
+| gpt2 | 124M | 3.11 | 3.12 |
+| gpt2-medium | 350M | 2.85 | 2.84 |
+| gpt2-large | 774M | 2.66 | 2.67 |
+| gpt2-xl | 1558M | 2.56 | 2.54 |
+
+Evaluate pretrained GPT-2 models:
+
+```bash
+python train.py config/eval_gpt2.py        # 124M
+python train.py config/eval_gpt2_medium.py # 350M
+python train.py config/eval_gpt2_large.py  # 774M
+python train.py config/eval_gpt2_xl.py     # 1558M
+```
+
+<Info>
+  The nanoGPT reproduction achieves **2.85 val loss**, matching GPT-2 after fine-tuning and demonstrating successful reproduction.
+</Info>
+
+## Optimization Tips
+
+### Enable PyTorch 2.0 Compilation
+
+The configuration enables `torch.compile()` by default, which provides significant speedup:
+
+```python
+compile = True  # ~250ms → ~135ms per iteration
+```
+
+### Mixed Precision Training
+
+Use bfloat16 on Ampere GPUs (A100) or float16 on older hardware:
+
+```python
+dtype = 'bfloat16'  # or 'float16'
+```
+
+### Gradient Accumulation
+
+The configuration uses 40 gradient accumulation steps (5 per GPU × 8 GPUs) to simulate a large batch:
+
+```python
+gradient_accumulation_steps = 5 * 8
+```
+
+This allows training with the optimal batch size while fitting on 40GB GPUs.
+
+## Sampling from Trained Model
+
+Once training completes (or at any checkpoint), generate samples:
+
+```bash
+python sample.py --out_dir=out
+```
+
+Or with a custom prompt:
+
+```bash
+python sample.py \
+  --out_dir=out \
+  --start="The future of artificial intelligence" \
+  --num_samples=3 \
+  --max_new_tokens=200
+```
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Out of Memory">
+    If you run out of GPU memory:
+    - Reduce `batch_size` (e.g., from 12 to 8 or 6)
+    - Increase `gradient_accumulation_steps` proportionally to maintain effective batch size
+    - Reduce `block_size` (e.g., from 1024 to 512)
+    - Enable gradient checkpointing (requires model modification)
+  </Accordion>
+  
+  <Accordion title="Slow Training">
+    If training is slower than expected:
+    - Ensure `compile=True` (requires PyTorch 2.0+)
+    - Check NCCL backend is being used (should see "backend = 'nccl'")
+    - Verify GPU utilization with `nvidia-smi`
+    - Check interconnect speed (Infiniband recommended for multi-node)
+    - Reduce `eval_iters` for faster evaluation (e.g., 200 → 100)
+  </Accordion>
+  
+  <Accordion title="Training Divergence">
+    If loss increases or becomes NaN:
+    - Reduce learning rate (e.g., 6e-4 → 3e-4)
+    - Increase warmup period (e.g., 2000 → 4000)
+    - Check gradient clipping is enabled (`grad_clip = 1.0`)
+    - Verify data preparation completed successfully
+    - Try float32 instead of mixed precision for debugging
+  </Accordion>
+  
+  <Accordion title="NCCL Errors in Multi-Node">
+    If you see NCCL communication errors:
+    - Disable Infiniband if not available: `NCCL_IB_DISABLE=1`
+    - Check firewall allows communication on master_port
+    - Verify all nodes can reach master_addr
+    - Ensure consistent PyTorch/CUDA versions across nodes
+  </Accordion>
+</AccordionGroup>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Distributed Training" icon="server" href="/training/distributed-training">
+    Deep dive into multi-GPU and multi-node training
+  </Card>
+  <Card title="Fine-tuning" icon="wand-magic-sparkles" href="/fine-tuning/overview">
+    Fine-tune the trained model on custom datasets
+  </Card>
+  <Card title="Configuration" icon="sliders" href="/training/configuration">
+    Complete reference for all training parameters
+  </Card>
+  <Card title="Sampling" icon="message" href="/generation/sampling">
+    Generate text from your trained model
+  </Card>
+</CardGroup>

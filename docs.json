@@ -1,122 +1,108 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "mint",
-  "name": "Mint Starter Kit",
+  "name": "nanoGPT",
+  "theme": "aspen",
   "colors": {
-    "primary": "#16A34A",
-    "light": "#07C983",
-    "dark": "#15803D"
+    "primary": "#FF6B35",
+    "light": "#FFB399",
+    "dark": "#CC4422"
   },
-  "favicon": "/favicon.svg",
+  "favicon": "/favicon.webp",
+  "navbar": {
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/karpathy/nanoGPT"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/karpathy/nanoGPT"
+    }
+  },
   "navigation": {
     "tabs": [
       {
-        "tab": "Guides",
+        "tab": "Documentation",
         "groups": [
           {
-            "group": "Getting started",
+            "group": "Getting Started",
             "pages": [
-              "index",
-              "quickstart",
-              "development"
+              "introduction",
+              "installation",
+              "quickstart"
             ]
           },
           {
-            "group": "Customization",
+            "group": "Training",
             "pages": [
-              "essentials/settings",
-              "essentials/navigation"
+              "training/overview",
+              "training/character-level",
+              "training/gpt2-reproduction",
+              "training/distributed-training",
+              "training/configuration"
             ]
           },
           {
-            "group": "Writing content",
+            "group": "Finetuning",
             "pages": [
-              "essentials/markdown",
-              "essentials/code",
-              "essentials/images",
-              "essentials/reusable-snippets"
+              "finetuning/overview",
+              "finetuning/shakespeare-example",
+              "finetuning/custom-datasets"
             ]
           },
           {
-            "group": "AI tools",
+            "group": "Inference",
             "pages": [
-              "ai-tools/cursor",
-              "ai-tools/claude-code",
-              "ai-tools/windsurf"
+              "inference/sampling",
+              "inference/generation-parameters"
+            ]
+          },
+          {
+            "group": "Data Preparation",
+            "pages": [
+              "data/overview",
+              "data/tokenization",
+              "data/custom-datasets"
+            ]
+          },
+          {
+            "group": "Advanced",
+            "pages": [
+              "advanced/model-architecture",
+              "advanced/performance-optimization",
+              "advanced/benchmarking",
+              "advanced/scaling-laws"
             ]
           }
         ]
       },
       {
-        "tab": "API reference",
+        "tab": "API Reference",
         "groups": [
           {
-            "group": "API documentation",
+            "group": "Core Components",
             "pages": [
-              "api-reference/introduction"
+              "api/gpt-model",
+              "api/gpt-config",
+              "api/model-components"
             ]
           },
           {
-            "group": "Endpoint examples",
+            "group": "Scripts",
             "pages": [
-              "api-reference/endpoint/get",
-              "api-reference/endpoint/create",
-              "api-reference/endpoint/delete",
-              "api-reference/endpoint/webhook"
+              "api/train",
+              "api/sample",
+              "api/bench"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "api/config-files"
             ]
           }
         ]
       }
-    ],
-    "global": {
-      "anchors": [
-        {
-          "anchor": "Documentation",
-          "href": "https://mintlify.com/docs",
-          "icon": "book-open-cover"
-        },
-        {
-          "anchor": "Blog",
-          "href": "https://mintlify.com/blog",
-          "icon": "newspaper"
-        }
-      ]
-    }
-  },
-  "logo": {
-    "light": "/logo/light.svg",
-    "dark": "/logo/dark.svg"
-  },
-  "navbar": {
-    "links": [
-      {
-        "label": "Support",
-        "href": "mailto:hi@mintlify.com"
-      }
-    ],
-    "primary": {
-      "type": "button",
-      "label": "Dashboard",
-      "href": "https://dashboard.mintlify.com"
-    }
-  },
-  "contextual": {
-    "options": [
-     "copy",
-     "view",
-     "chatgpt",
-     "claude",
-     "perplexity",
-     "mcp",
-     "cursor",
-     "vscode"
-   ]
-  },
-  "footer": {
-    "socials": {
-      "x": "https://x.com/mintlify",
-      "github": "https://github.com/mintlify",
-      "linkedin": "https://linkedin.com/company/mintlify"
-    }
+    ]
   }
 }

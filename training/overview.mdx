@@ -1,0 +1,202 @@
+---
+title: Training Overview
+description: Comprehensive guide to training GPT models with nanoGPT
+---
+
+## Introduction
+
+nanoGPT provides a simple, efficient framework for training GPT models from scratch or fine-tuning pretrained models. The entire training pipeline is contained in a ~300-line `train.py` script that supports both single-GPU and distributed multi-GPU training.
+
+## Training Script
+
+The main training script is `train.py`, which handles:
+
+- Single GPU training for debugging and small experiments
+- Distributed Data Parallel (DDP) training across multiple GPUs
+- Model initialization from scratch, checkpoint resumption, or GPT-2 pretrained weights
+- Automatic mixed precision training with FP16/BF16
+- Learning rate scheduling with cosine decay and warmup
+- Checkpoint saving and evaluation
+- Optional Weights & Biases logging
+
+## Quick Start Examples
+
+### Single GPU Training
+
+```bash
+python train.py --batch_size=32 --compile=False
+```
+
+### Multi-GPU Training with DDP
+
+Run on 4 GPUs on a single node:
+
+```bash
+torchrun --standalone --nproc_per_node=4 train.py
+```
+
+### Using Configuration Files
+
+Override default settings with a config file:
+
+```bash
+python train.py config/train_shakespeare_char.py
+```
+
+## Training Modes
+
+### From Scratch
+
+Initialize a new model with random weights:
+
+```python
+init_from = 'scratch'
+```
+
+The model will use the vocabulary size from your dataset's `meta.pkl` file, or default to 50304 tokens (GPT-2's vocabulary rounded up for efficiency).
+
+### Resume from Checkpoint
+
+Continue training from a saved checkpoint:
+
+```python
+init_from = 'resume'
+```
+
+This loads the model state, optimizer state, iteration number, and best validation loss from `out_dir/ckpt.pt`.
+
+### Fine-tune Pretrained Model
+
+Start from OpenAI's GPT-2 weights:
+
+```python
+init_from = 'gpt2'  # or 'gpt2-medium', 'gpt2-large', 'gpt2-xl'
+```
+
+## Key Configuration Parameters
+
+<ParamField path="out_dir" type="string" default="'out'">
+  Directory for saving checkpoints and logs
+</ParamField>
+
+<ParamField path="eval_interval" type="int" default="2000">
+  How often to evaluate on train/val sets (in iterations)
+</ParamField>
+
+<ParamField path="eval_iters" type="int" default="200">
+  Number of iterations to use for loss estimation
+</ParamField>
+
+<ParamField path="always_save_checkpoint" type="bool" default="True">
+  If True, save checkpoint after each eval (otherwise only when val loss improves)
+</ParamField>
+
+<ParamField path="init_from" type="string" default="'scratch'">
+  One of: 'scratch', 'resume', 'gpt2', 'gpt2-medium', 'gpt2-large', 'gpt2-xl'
+</ParamField>
+
+## Data Loading
+
+nanoGPT uses a simple memory-mapped data loader that expects preprocessed binary files:
+
+```python
+data_dir = os.path.join('data', dataset)
+
+def get_batch(split):
+    if split == 'train':
+        data = np.memmap(os.path.join(data_dir, 'train.bin'), dtype=np.uint16, mode='r')
+    else:
+        data = np.memmap(os.path.join(data_dir, 'val.bin'), dtype=np.uint16, mode='r')
+    ix = torch.randint(len(data) - block_size, (batch_size,))
+    x = torch.stack([torch.from_numpy((data[i:i+block_size]).astype(np.int64)) for i in ix])
+    y = torch.stack([torch.from_numpy((data[i+1:i+1+block_size]).astype(np.int64)) for i in ix])
+    return x.to(device), y.to(device)
+```
+
+Each dataset should have:
+- `train.bin` - Training data as uint16 token IDs
+- `val.bin` - Validation data as uint16 token IDs  
+- `meta.pkl` (optional) - Metadata including vocabulary size
+
+## Training Loop
+
+The core training loop includes:
+
+1. **Learning rate scheduling** - Cosine decay with linear warmup
+2. **Gradient accumulation** - Simulate larger batch sizes
+3. **Mixed precision training** - Automatic FP16/BF16 with GradScaler
+4. **Gradient clipping** - Prevent exploding gradients
+5. **Periodic evaluation** - Track train/val loss
+6. **Checkpointing** - Save model state for resumption
+
+```python
+for micro_step in range(gradient_accumulation_steps):
+    with ctx:
+        logits, loss = model(X, Y)
+        loss = loss / gradient_accumulation_steps
+    X, Y = get_batch('train')  # async prefetch
+    scaler.scale(loss).backward()
+
+if grad_clip != 0.0:
+    scaler.unscale_(optimizer)
+    torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+
+scaler.step(optimizer)
+scaler.update()
+optimizer.zero_grad(set_to_none=True)
+```
+
+## Model Efficiency
+
+nanoGPT includes several optimizations:
+
+- **PyTorch 2.0 Compile** - Use `torch.compile()` for faster execution
+- **TF32 Support** - Enable TensorFloat32 on Ampere GPUs
+- **Flash Attention** - Efficient attention implementation (when available)
+- **Gradient Checkpointing** - Trade compute for memory (optional)
+
+## Monitoring Training
+
+### Console Output
+
+```
+tokens per iteration will be: 491,520
+step 0: train loss 4.2395, val loss 4.2405
+iter 0: loss 4.2395, time 250.23ms, mfu 0.00%
+iter 10: loss 3.8234, time 135.45ms, mfu 45.23%
+```
+
+### Weights & Biases Integration
+
+Enable W&B logging:
+
+```bash
+python train.py --wandb_log=True --wandb_project=my-project --wandb_run_name=experiment-1
+```
+
+## Best Practices
+
+<Tip>
+  Start with a small model and short training run to validate your data pipeline before scaling up.
+</Tip>
+
+<Warning>
+  The default configuration is designed for GPT-2 (124M) training on OpenWebText. Adjust hyperparameters for your specific use case.
+</Warning>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Character-Level Training" icon="font" href="/training/character-level">
+    Train a small model on Shakespeare text
+  </Card>
+  <Card title="GPT-2 Reproduction" icon="robot" href="/training/gpt2-reproduction">
+    Reproduce GPT-2 results on OpenWebText
+  </Card>
+  <Card title="Distributed Training" icon="server" href="/training/distributed-training">
+    Scale training across multiple GPUs
+  </Card>
+  <Card title="Configuration Guide" icon="sliders" href="/training/configuration">
+    Complete reference for all training parameters
+  </Card>
+</CardGroup>

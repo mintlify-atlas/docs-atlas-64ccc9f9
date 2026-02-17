@@ -1,0 +1,505 @@
+---
+title: Distributed Training
+description: Scale training across multiple GPUs and nodes with Distributed Data Parallel
+---
+
+## Overview
+
+nanoGPT supports distributed training using PyTorch's Distributed Data Parallel (DDP), allowing you to scale training across multiple GPUs on one or more nodes. This is essential for training larger models or processing datasets faster.
+
+<Info>
+  The GPT-2 (124M) reproduction uses 8×A100 GPUs in DDP mode, reducing training time from weeks to ~4 days.
+</Info>
+
+## Single Node Multi-GPU
+
+### Using torchrun
+
+The recommended way to launch distributed training is with `torchrun` (PyTorch's distributed launcher):
+
+```bash
+torchrun --standalone --nproc_per_node=4 train.py
+```
+
+This command:
+- `--standalone` - Single node mode (no network configuration needed)
+- `--nproc_per_node=4` - Launch 4 processes (one per GPU)
+- Each process automatically gets a unique `RANK` and `LOCAL_RANK`
+
+### Example: 8 GPU Training
+
+For GPT-2 reproduction on 8 GPUs:
+
+```bash
+torchrun --standalone --nproc_per_node=8 train.py config/train_gpt2.py
+```
+
+### Environment Variables Set by torchrun
+
+PyTorch sets these automatically:
+- `RANK` - Global rank (0 to world_size-1)
+- `LOCAL_RANK` - Local rank on this node (0 to nproc_per_node-1)
+- `WORLD_SIZE` - Total number of processes
+- `MASTER_ADDR` - Master node address
+- `MASTER_PORT` - Communication port
+
+## How DDP Works in nanoGPT
+
+### Initialization
+
+The training script detects DDP mode and initializes:
+
+```python
+ddp = int(os.environ.get('RANK', -1)) != -1  # is this a ddp run?
+
+if ddp:
+    init_process_group(backend=backend)
+    ddp_rank = int(os.environ['RANK'])
+    ddp_local_rank = int(os.environ['LOCAL_RANK'])
+    ddp_world_size = int(os.environ['WORLD_SIZE'])
+    device = f'cuda:{ddp_local_rank}'
+    torch.cuda.set_device(device)
+    master_process = ddp_rank == 0  # this process will do logging, checkpointing
+    seed_offset = ddp_rank  # each process gets different seed
+else:
+    # Single GPU mode
+    master_process = True
+    seed_offset = 0
+    ddp_world_size = 1
+```
+
+### Gradient Accumulation with DDP
+
+When using DDP, gradient accumulation steps are divided among processes:
+
+```python
+# Scale down gradient accumulation per process
+assert gradient_accumulation_steps % ddp_world_size == 0
+gradient_accumulation_steps //= ddp_world_size
+```
+
+Example with 8 GPUs:
+- Config: `gradient_accumulation_steps = 40`
+- Per GPU: `40 ÷ 8 = 5` steps
+- Each GPU accumulates 5 micro-batches, then synchronizes gradients
+
+### Model Wrapping
+
+The model is wrapped in DDP after initialization:
+
+```python
+if ddp:
+    model = DDP(model, device_ids=[ddp_local_rank])
+```
+
+### Gradient Synchronization
+
+During training, gradients sync only at the last micro-step:
+
+```python
+for micro_step in range(gradient_accumulation_steps):
+    if ddp:
+        # Only sync gradients at the last micro step
+        model.require_backward_grad_sync = (micro_step == gradient_accumulation_steps - 1)
+    
+    with ctx:
+        logits, loss = model(X, Y)
+        loss = loss / gradient_accumulation_steps
+    
+    scaler.scale(loss).backward()
+```
+
+This optimization:
+- Reduces communication overhead
+- Only synchronizes when all micro-batches are processed
+- Improves training throughput
+
+## Multi-Node Training
+
+### Setup Requirements
+
+1. **Network connectivity** - All nodes must reach each other
+2. **Shared filesystem** (optional but recommended) - For checkpoint sharing
+3. **Same PyTorch/CUDA versions** - Ensure consistency
+4. **Synchronized clocks** - For logging and coordination
+
+### Launch on 2 Nodes (16 GPUs total)
+
+**Master node (rank 0, IP: 123.456.123.456):**
+```bash
+torchrun \
+  --nproc_per_node=8 \
+  --nnodes=2 \
+  --node_rank=0 \
+  --master_addr=123.456.123.456 \
+  --master_port=1234 \
+  train.py config/train_gpt2.py
+```
+
+**Worker node (rank 1):**
+```bash
+torchrun \
+  --nproc_per_node=8 \
+  --nnodes=2 \
+  --node_rank=1 \
+  --master_addr=123.456.123.456 \
+  --master_port=1234 \
+  train.py config/train_gpt2.py
+```
+
+### Parameters Explained
+
+<ParamField path="nproc_per_node" type="int">
+  Number of processes (GPUs) per node. For 8×GPU nodes, use 8.
+</ParamField>
+
+<ParamField path="nnodes" type="int">
+  Total number of nodes participating in training.
+</ParamField>
+
+<ParamField path="node_rank" type="int">
+  Rank of this node (0 for master, 1, 2, ... for workers).
+</ParamField>
+
+<ParamField path="master_addr" type="string">
+  IP address of the master node (rank 0). All nodes must reach this address.
+</ParamField>
+
+<ParamField path="master_port" type="int">
+  Port for communication. Must be open in firewall.
+</ParamField>
+
+## Communication Backends
+
+### NCCL (Recommended for GPUs)
+
+The default backend for GPU training:
+
+```python
+backend = 'nccl'  # NVIDIA Collective Communication Library
+```
+
+NCCL provides:
+- Optimized GPU-to-GPU communication
+- Support for InfiniBand and RoCE
+- Best performance for multi-GPU training
+
+### Gloo (CPU/GPU)
+
+Alternative backend:
+
+```python
+backend = 'gloo'  # CPU-based backend
+```
+
+Use Gloo when:
+- Training on CPUs
+- NCCL is not available
+- Debugging communication issues
+
+## Network Optimization
+
+### InfiniBand
+
+For best multi-node performance, use InfiniBand interconnect:
+
+```bash
+# InfiniBand is auto-detected by NCCL
+torchrun --nproc_per_node=8 --nnodes=2 --node_rank=0 \
+  --master_addr=123.456.123.456 --master_port=1234 train.py
+```
+
+### Without InfiniBand
+
+If you don't have InfiniBand, disable IB support:
+
+```bash
+NCCL_IB_DISABLE=1 torchrun --nproc_per_node=8 --nnodes=2 --node_rank=0 \
+  --master_addr=123.456.123.456 --master_port=1234 train.py
+```
+
+<Warning>
+  Without InfiniBand, multi-node training will be significantly slower. Consider using higher gradient accumulation to reduce communication frequency.
+</Warning>
+
+### Benchmarking Network
+
+Test your interconnect with iperf3:
+
+```bash
+# On master node
+iperf3 -s
+
+# On worker node
+iperf3 -c 123.456.123.456
+```
+
+Expected speeds:
+- **InfiniBand**: 100+ Gbps
+- **10GbE**: ~10 Gbps
+- **1GbE**: ~1 Gbps (will crawl)
+
+## Checkpointing in DDP
+
+### Master Process Only
+
+Only the master process (rank 0) saves checkpoints:
+
+```python
+if iter_num % eval_interval == 0 and master_process:
+    losses = estimate_loss()
+    print(f"step {iter_num}: train loss {losses['train']:.4f}, val loss {losses['val']:.4f}")
+    
+    if losses['val'] < best_val_loss or always_save_checkpoint:
+        checkpoint = {
+            'model': raw_model.state_dict(),
+            'optimizer': optimizer.state_dict(),
+            'model_args': model_args,
+            'iter_num': iter_num,
+            'best_val_loss': best_val_loss,
+            'config': config,
+        }
+        torch.save(checkpoint, os.path.join(out_dir, 'ckpt.pt'))
+```
+
+### Resuming DDP Training
+
+To resume from a checkpoint:
+
+```bash
+torchrun --standalone --nproc_per_node=8 train.py \
+  config/train_gpt2.py \
+  --init_from=resume
+```
+
+All processes load the same checkpoint, but each continues with its own data shard.
+
+## Effective Batch Size Calculation
+
+The total effective batch size is:
+
+```
+Effective Batch Size = micro_batch_size × gradient_accumulation_steps × world_size
+```
+
+### Example: GPT-2 Configuration
+
+```python
+batch_size = 12                      # micro-batch per GPU
+gradient_accumulation_steps = 40     # before config
+ddp_world_size = 8                   # 8 GPUs
+
+# After DDP adjustment
+gradient_accumulation_steps = 40 // 8 = 5  # per GPU
+
+# Effective batch size
+effective_batch = 12 × 5 × 8 = 480  # sequences
+
+# With block_size = 1024
+tokens_per_iter = 480 × 1024 = 491,520 tokens
+```
+
+## Monitoring Distributed Training
+
+### Logging
+
+Only the master process prints logs:
+
+```python
+if iter_num % log_interval == 0 and master_process:
+    lossf = loss.item() * gradient_accumulation_steps
+    print(f"iter {iter_num}: loss {lossf:.4f}, time {dt*1000:.2f}ms, mfu {running_mfu*100:.2f}%")
+```
+
+### Per-GPU Metrics
+
+To see per-GPU metrics, log from all processes:
+
+```python
+if iter_num % log_interval == 0:
+    print(f"[Rank {ddp_rank}] iter {iter_num}: loss {lossf:.4f}")
+```
+
+### Weights & Biases
+
+Only master process logs to W&B:
+
+```python
+if wandb_log and master_process:
+    wandb.log({
+        "iter": iter_num,
+        "train/loss": losses['train'],
+        "val/loss": losses['val'],
+        "lr": lr,
+        "mfu": running_mfu * 100,
+    })
+```
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="NCCL Timeout Errors">
+    If you see NCCL timeout errors:
+    ```bash
+    # Increase timeout (default 30 minutes)
+    export NCCL_TIMEOUT=7200  # 2 hours
+    
+    # Enable debug logging
+    export NCCL_DEBUG=INFO
+    
+    torchrun --standalone --nproc_per_node=8 train.py
+    ```
+  </Accordion>
+  
+  <Accordion title="Rank Mismatch Errors">
+    Ensure all nodes have:
+    - Same `--nnodes` value
+    - Unique `--node_rank` (0, 1, 2, ...)
+    - Same `--master_addr` and `--master_port`
+    - Same `--nproc_per_node` value
+  </Accordion>
+  
+  <Accordion title="Gradient Accumulation Mismatch">
+    If you see assertion error:
+    ```
+    assert gradient_accumulation_steps % ddp_world_size == 0
+    ```
+    Ensure `gradient_accumulation_steps` is divisible by number of GPUs.
+    
+    Example fixes:
+    - 8 GPUs: use 8, 16, 24, 32, 40, etc.
+    - 4 GPUs: use 4, 8, 12, 16, 20, etc.
+  </Accordion>
+  
+  <Accordion title="Slow Multi-Node Training">
+    If training is slow:
+    - Benchmark network with iperf3
+    - Check if InfiniBand is available and enabled
+    - Disable IB if not present: `NCCL_IB_DISABLE=1`
+    - Increase gradient accumulation to reduce communication
+    - Use larger micro-batch size
+    - Verify no firewall blocking communication
+  </Accordion>
+  
+  <Accordion title="Out of Sync Errors">
+    If processes get out of sync:
+    - Ensure shared filesystem for checkpoints
+    - Check system clocks are synchronized (NTP)
+    - Verify all processes start simultaneously
+    - Check for CUDA out-of-memory on any GPU
+  </Accordion>
+</AccordionGroup>
+
+## Performance Tips
+
+### 1. Optimize Gradient Accumulation
+
+Balance communication vs computation:
+
+```python
+# More communication, less memory
+gradient_accumulation_steps = 1  # sync every step
+
+# Less communication, more memory
+gradient_accumulation_steps = 10  # sync every 10 steps
+```
+
+### 2. Enable Compilation
+
+PyTorch 2.0 compilation works with DDP:
+
+```python
+compile = True  # Significant speedup
+```
+
+### 3. Use Mixed Precision
+
+BFloat16 on A100, Float16 on older GPUs:
+
+```python
+dtype = 'bfloat16'  # or 'float16'
+```
+
+### 4. Pin Memory
+
+Data is already pinned in the data loader:
+
+```python
+x, y = x.pin_memory().to(device, non_blocking=True), \
+       y.pin_memory().to(device, non_blocking=True)
+```
+
+### 5. Profile Communication
+
+Use PyTorch profiler to identify bottlenecks:
+
+```python
+with torch.profiler.profile(
+    activities=[torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA],
+    with_stack=True
+) as prof:
+    # Training loop
+    pass
+
+print(prof.key_averages().table(sort_by="cuda_time_total", row_limit=10))
+```
+
+## DDP vs FSDP
+
+DDP is the default in nanoGPT. For larger models, consider Fully Sharded Data Parallel (FSDP):
+
+<Tabs>
+  <Tab title="DDP (Current)">
+    - **Memory**: Full model copy on each GPU
+    - **Communication**: All-reduce gradients
+    - **Scaling**: Good up to ~1B parameters
+    - **Implementation**: Simple, built into nanoGPT
+  </Tab>
+  <Tab title="FSDP (Future)">
+    - **Memory**: Model sharded across GPUs
+    - **Communication**: All-gather weights, reduce-scatter gradients
+    - **Scaling**: Can handle 10B+ parameters
+    - **Implementation**: Requires modification (see todos in README)
+  </Tab>
+</Tabs>
+
+## Example: Scaling from 1 to 8 GPUs
+
+### Single GPU Baseline
+
+```bash
+python train.py config/train_gpt2.py
+# Time per iteration: ~1100ms
+# Effective batch size: 61,440 tokens
+```
+
+### 4 GPUs
+
+```bash
+torchrun --standalone --nproc_per_node=4 train.py config/train_gpt2.py
+# Time per iteration: ~300ms (3.7x speedup)
+# Effective batch size: 245,760 tokens
+```
+
+### 8 GPUs
+
+```bash
+torchrun --standalone --nproc_per_node=8 train.py config/train_gpt2.py
+# Time per iteration: ~150ms (7.3x speedup)
+# Effective batch size: 491,520 tokens
+```
+
+<Info>
+  Scaling efficiency is typically 90-95% for single-node DDP with NCCL and InfiniBand.
+</Info>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Configuration Guide" icon="sliders" href="/training/configuration">
+    Complete reference for all DDP-related parameters
+  </Card>
+  <Card title="GPT-2 Reproduction" icon="robot" href="/training/gpt2-reproduction">
+    Full walkthrough of 8-GPU GPT-2 training
+  </Card>
+</CardGroup>

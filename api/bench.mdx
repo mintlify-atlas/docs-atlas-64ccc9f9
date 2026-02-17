@@ -1,0 +1,203 @@
+---
+title: "bench.py"
+description: "Benchmark training performance and profile nanoGPT models"
+---
+
+## Overview
+
+The `bench.py` script is a streamlined benchmarking tool for measuring training performance. It provides:
+- Simple iteration timing and MFU (Model FLOPs Utilization) estimation
+- PyTorch profiler integration for detailed performance analysis
+- Options for synthetic or real data benchmarking
+- Quick performance assessment without full training setup
+
+## Usage
+
+### Basic Benchmarking
+
+```bash
+python bench.py
+```
+
+### Benchmark with Profiling
+
+```bash
+python bench.py --profile=True
+```
+
+### Benchmark on CPU
+
+```bash
+python bench.py --device=cpu --compile=False
+```
+
+### Benchmark with Synthetic Data
+
+```bash
+python bench.py --real_data=False
+```
+
+## Configuration Parameters
+
+### Data Parameters
+
+<ParamField path="batch_size" type="int" default="12">
+  Batch size for benchmarking
+</ParamField>
+
+<ParamField path="block_size" type="int" default="1024">
+  Context length (sequence length) for benchmarking
+</ParamField>
+
+<ParamField path="real_data" type="bool" default="True">
+  Whether to use real data from the OpenWebText dataset:
+  - `True`: Load actual data from `data/openwebtext/train.bin`
+  - `False`: Use randomly generated synthetic data (eliminates data loading overhead)
+</ParamField>
+
+### Model Architecture
+
+<ParamField path="bias" type="bool" default="False">
+  Whether to use bias in LayerNorm and Linear layers
+</ParamField>
+
+<Note>
+The model architecture is fixed in the script:
+- `n_layer=12`: 12 transformer layers
+- `n_head=12`: 12 attention heads
+- `n_embd=768`: 768 embedding dimensions
+- `dropout=0`: No dropout for deterministic benchmarking
+
+This corresponds to GPT-2 124M architecture.
+</Note>
+
+### System Parameters
+
+<ParamField path="seed" type="int" default="1337">
+  Random seed for reproducible benchmarking
+</ParamField>
+
+<ParamField path="device" type="string" default="'cuda'">
+  Device to use for benchmarking. Examples: `'cpu'`, `'cuda'`, `'cuda:0'`, `'cuda:1'`
+</ParamField>
+
+<ParamField path="dtype" type="string" default="'bfloat16' or 'float16'">
+  Data type for benchmarking:
+  - `'float32'`: Full precision
+  - `'bfloat16'`: Brain floating point (preferred if supported)
+  - `'float16'`: Half precision
+  
+  Default is `'bfloat16'` if CUDA is available and supports bf16, otherwise `'float16'`
+</ParamField>
+
+<ParamField path="compile" type="bool" default="True">
+  Use PyTorch 2.0 `torch.compile()` to optimize the model. Recommended for accurate performance measurement
+</ParamField>
+
+### Profiling Parameters
+
+<ParamField path="profile" type="bool" default="False">
+  Enable PyTorch profiler for detailed performance analysis:
+  - `False`: Run simple benchmarking (timing only)
+  - `True`: Run PyTorch profiler and save trace to `./bench_log` directory
+</ParamField>
+
+## Benchmarking Modes
+
+### Simple Benchmarking (Default)
+
+When `profile=False`, the script runs two stages:
+1. **Burn-in**: 10 iterations to warm up the GPU and compile the model
+2. **Benchmark**: 20 iterations with timing to measure performance
+
+Output includes:
+- Time per iteration (milliseconds)
+- Model FLOPs Utilization (MFU) as a percentage
+
+### Profiling Mode
+
+When `profile=True`, the script uses PyTorch's profiler with:
+- **Wait**: 5 iterations (profiler inactive)
+- **Warmup**: 5 iterations (profiler warming up)
+- **Active**: 5 iterations (profiler actively recording)
+- **Total**: 15 iterations
+
+The profiler trace is saved to `./bench_log` and can be viewed in TensorBoard:
+
+```bash
+tensorboard --logdir=./bench_log
+```
+
+## Examples
+
+### Quick Performance Check
+
+```bash
+python bench.py
+```
+
+Example output:
+```
+0/10 loss: 10.9321
+1/10 loss: 10.9234
+...
+0/20 loss: 10.8745
+...
+time per iteration: 145.23ms, MFU: 42.15%
+```
+
+### Detailed Profiling
+
+```bash
+python bench.py --profile=True
+```
+
+Then view results:
+```bash
+tensorboard --logdir=./bench_log
+```
+
+### Benchmark Different Batch Sizes
+
+```bash
+python bench.py --batch_size=8
+python bench.py --batch_size=16
+python bench.py --batch_size=32
+```
+
+### Benchmark with Synthetic Data (Isolate Compute)
+
+```bash
+python bench.py --real_data=False
+```
+
+### Benchmark Without Compilation
+
+```bash
+python bench.py --compile=False
+```
+
+### CPU Benchmarking
+
+```bash
+python bench.py --device=cpu --dtype=float32 --compile=False
+```
+
+## Understanding MFU
+
+Model FLOPs Utilization (MFU) measures how efficiently your hardware is being used:
+
+- **50%+**: Excellent utilization
+- **30-50%**: Good utilization
+- **< 30%**: May indicate bottlenecks (data loading, small batch size, etc.)
+
+MFU is calculated relative to the theoretical peak FLOPs of your GPU for the given data type.
+
+## Notes
+
+- The benchmark uses fixed model architecture (GPT-2 124M) for consistency
+- Burn-in iterations ensure compiled model and GPU are fully warmed up
+- Real data benchmarking requires `data/openwebtext/train.bin` to exist
+- Synthetic data benchmarking is useful for isolating pure compute performance
+- The profiler records CPU and CUDA activities, shapes, and FLOPs
+- For production training, refer to `train.py` which includes full training logic, checkpointing, and evaluation

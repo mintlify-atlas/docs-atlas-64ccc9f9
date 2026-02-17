@@ -1,0 +1,351 @@
+---
+title: Character-Level Training
+description: Train a character-level GPT model on Shakespeare text for quick experimentation
+---
+
+## Overview
+
+Character-level training is the fastest way to get started with nanoGPT. Instead of using BPE tokenization, we map characters directly to integers, making the vocabulary small (~65 characters) and data preparation trivial.
+
+This is perfect for:
+- Learning how nanoGPT works
+- Debugging training pipelines
+- Quick experiments on small datasets
+- Testing on CPU or limited hardware
+
+## Quick Start
+
+### Step 1: Prepare the Data
+
+Download and prepare the tiny Shakespeare dataset:
+
+```bash
+python data/shakespeare_char/prepare.py
+```
+
+This script:
+1. Downloads the tiny Shakespeare dataset (~1MB)
+2. Extracts all unique characters (vocabulary of 65)
+3. Creates character-to-integer mappings
+4. Saves `train.bin`, `val.bin`, and `meta.pkl`
+
+<Accordion title="View the prepare.py script">
+```python
+import os
+import pickle
+import requests
+import numpy as np
+
+# download the tiny shakespeare dataset
+input_file_path = os.path.join(os.path.dirname(__file__), 'input.txt')
+if not os.path.exists(input_file_path):
+    data_url = 'https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt'
+    with open(input_file_path, 'w') as f:
+        f.write(requests.get(data_url).text)
+
+with open(input_file_path, 'r') as f:
+    data = f.read()
+print(f"length of dataset in characters: {len(data):,}")
+
+# get all the unique characters that occur in this text
+chars = sorted(list(set(data)))
+vocab_size = len(chars)
+print(f"vocab size: {vocab_size:,}")
+
+# create a mapping from characters to integers
+stoi = { ch:i for i,ch in enumerate(chars) }
+itos = { i:ch for i,ch in enumerate(chars) }
+
+def encode(s):
+    return [stoi[c] for c in s]
+
+def decode(l):
+    return ''.join([itos[i] for i in l])
+
+# create the train and test splits (90/10)
+n = len(data)
+train_data = data[:int(n*0.9)]
+val_data = data[int(n*0.9):]
+
+# encode both to integers
+train_ids = encode(train_data)
+val_ids = encode(val_data)
+
+# export to bin files
+train_ids = np.array(train_ids, dtype=np.uint16)
+val_ids = np.array(val_ids, dtype=np.uint16)
+train_ids.tofile(os.path.join(os.path.dirname(__file__), 'train.bin'))
+val_ids.tofile(os.path.join(os.path.dirname(__file__), 'val.bin'))
+
+# save the meta information
+meta = {
+    'vocab_size': vocab_size,
+    'itos': itos,
+    'stoi': stoi,
+}
+with open(os.path.join(os.path.dirname(__file__), 'meta.pkl'), 'wb') as f:
+    pickle.dump(meta, f)
+```
+</Accordion>
+
+### Step 2: Train on GPU
+
+If you have a GPU available, train a baby GPT model:
+
+```bash
+python train.py config/train_shakespeare_char.py
+```
+
+This will train for ~3 minutes on an A100 GPU and achieve a validation loss of ~1.47.
+
+### Step 3: Generate Samples
+
+Once training completes, generate text:
+
+```bash
+python sample.py --out_dir=out-shakespeare-char
+```
+
+Example output:
+```
+ANGELO:
+And cowards it be strawn to my bed,
+And thrust the gates of my threats,
+Because he that ale away, and hang'd
+An one with him.
+
+DUKE VINCENTIO:
+I thank your eyes against it.
+```
+
+## Configuration
+
+The `config/train_shakespeare_char.py` file contains hyperparameters optimized for this dataset:
+
+```python
+out_dir = 'out-shakespeare-char'
+eval_interval = 250  # keep frequent because we'll overfit
+eval_iters = 200
+log_interval = 10
+
+# only save when val improves
+always_save_checkpoint = False
+
+wandb_log = False
+wandb_project = 'shakespeare-char'
+wandb_run_name = 'mini-gpt'
+
+dataset = 'shakespeare_char'
+gradient_accumulation_steps = 1
+batch_size = 64
+block_size = 256  # context of up to 256 previous characters
+
+# baby GPT model :)
+n_layer = 6
+n_head = 6
+n_embd = 384
+dropout = 0.2
+
+learning_rate = 1e-3  # with baby networks can afford to go higher
+max_iters = 5000
+lr_decay_iters = 5000
+min_lr = 1e-4
+beta2 = 0.99  # bigger because number of tokens per iter is small
+
+warmup_iters = 100
+```
+
+### Model Architecture
+
+<AccordionGroup>
+  <Accordion title="Model Size">
+    - **6 layers** - Shallow transformer
+    - **6 attention heads** - One per layer
+    - **384 embedding dimensions** - Small feature space
+    - **~10M parameters** - Tiny compared to GPT-2's 124M
+  </Accordion>
+  
+  <Accordion title="Training Settings">
+    - **Batch size: 64** - Can fit more since model is small
+    - **Context length: 256** - About one paragraph
+    - **Learning rate: 1e-3** - Higher than usual for small models
+    - **Dropout: 0.2** - Regularization for small dataset
+  </Accordion>
+  
+  <Accordion title="Expected Performance">
+    - **Training time: ~3 minutes** (on A100)
+    - **Validation loss: ~1.47** - Decent for character-level
+    - **Output quality: Recognizable Shakespeare-like text**
+  </Accordion>
+</AccordionGroup>
+
+## Training on CPU
+
+If you only have a CPU (e.g., MacBook), use a much smaller model:
+
+```bash
+python train.py config/train_shakespeare_char.py \
+  --device=cpu \
+  --compile=False \
+  --eval_iters=20 \
+  --log_interval=1 \
+  --block_size=64 \
+  --batch_size=12 \
+  --n_layer=4 \
+  --n_head=4 \
+  --n_embd=128 \
+  --max_iters=2000 \
+  --lr_decay_iters=2000 \
+  --dropout=0.0
+```
+
+This configuration:
+- Disables GPU (`--device=cpu`)
+- Disables PyTorch 2.0 compile (`--compile=False`)
+- Uses smaller context (64 vs 256)
+- Uses smaller batch size (12 vs 64)
+- Trains a 4-layer model (4 heads, 128 dims)
+- Runs for only 2000 iterations
+- Removes dropout (less data per iteration)
+
+Training takes ~3 minutes on CPU and achieves loss of ~1.88.
+
+## Training on Apple Silicon
+
+For MacBooks with M1/M2/M3 chips, use the Metal Performance Shaders backend:
+
+```bash
+python train.py config/train_shakespeare_char.py --device=mps
+```
+
+This can provide 2-3X speedup over CPU training.
+
+<Tip>
+  Make sure you have a recent PyTorch version that supports MPS: `pip install --upgrade torch`
+</Tip>
+
+## Understanding the Output
+
+During training, you'll see:
+
+```bash
+tokens per iteration will be: 16,384
+found vocab_size = 65 (inside data/shakespeare_char/meta.pkl)
+Initializing a new model from scratch
+number of parameters: 10.65M
+step 0: train loss 4.2498, val loss 4.2557
+iter 0: loss 4.2498, time 125.23ms, mfu -100.00%
+iter 10: loss 3.1234, time 98.45ms, mfu 8.23%
+iter 250: loss 1.8901, time 95.67ms, mfu 12.45%
+saving checkpoint to out-shakespeare-char
+step 250: train loss 1.5234, val loss 1.7891
+```
+
+Key metrics:
+- **tokens per iteration** - Total tokens processed per step (batch_size × block_size × gradient_accumulation_steps)
+- **train/val loss** - Cross-entropy loss (lower is better)
+- **time** - Milliseconds per iteration
+- **mfu** - Model FLOPS Utilization (percentage of theoretical peak)
+
+## Custom Character Datasets
+
+To train on your own text data:
+
+1. Create a new directory: `data/my_dataset/`
+2. Place your text in: `data/my_dataset/input.txt`
+3. Copy and modify the prepare script:
+
+```python
+import os
+import pickle
+import numpy as np
+
+with open('data/my_dataset/input.txt', 'r') as f:
+    data = f.read()
+
+chars = sorted(list(set(data)))
+vocab_size = len(chars)
+stoi = {ch:i for i,ch in enumerate(chars)}
+itos = {i:ch for i,ch in enumerate(chars)}
+
+def encode(s):
+    return [stoi[c] for c in s]
+
+# 90/10 train/val split
+n = len(data)
+train_data = data[:int(n*0.9)]
+val_data = data[int(n*0.9):]
+
+train_ids = np.array(encode(train_data), dtype=np.uint16)
+val_ids = np.array(encode(val_data), dtype=np.uint16)
+
+train_ids.tofile('data/my_dataset/train.bin')
+val_ids.tofile('data/my_dataset/val.bin')
+
+meta = {'vocab_size': vocab_size, 'itos': itos, 'stoi': stoi}
+with open('data/my_dataset/meta.pkl', 'wb') as f:
+    pickle.dump(meta, f)
+```
+
+4. Update the config:
+
+```python
+dataset = 'my_dataset'
+```
+
+5. Train:
+
+```bash
+python train.py config/train_shakespeare_char.py
+```
+
+## Alternative: Fine-tune GPT-2
+
+For better results with less training time, fine-tune a pretrained GPT-2 model on your character data. However, note that GPT-2 uses BPE tokenization, so you'd need to prepare the data differently using the BPE tokenizer.
+
+See the [Fine-tuning Guide](/fine-tuning/overview) for details.
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Out of Memory Errors">
+    Reduce:
+    - `batch_size` (e.g., from 64 to 32 or 12)
+    - `block_size` (e.g., from 256 to 128 or 64)
+    - `n_layer` (e.g., from 6 to 4)
+    - `n_embd` (e.g., from 384 to 256 or 128)
+  </Accordion>
+  
+  <Accordion title="Training Too Slow">
+    - Enable compilation: `--compile=True` (requires PyTorch 2.0+)
+    - Use a smaller model (reduce layers/dimensions)
+    - Reduce evaluation frequency: `--eval_iters=20`
+    - Use GPU or Apple Silicon MPS
+  </Accordion>
+  
+  <Accordion title="Poor Sample Quality">
+    - Train longer: increase `max_iters`
+    - Use a larger model: increase `n_layer`, `n_head`, `n_embd`
+    - Reduce dropout if validation loss is much higher than training loss
+    - Fine-tune GPT-2 instead for better results
+  </Accordion>
+  
+  <Accordion title="Compilation Errors">
+    If you get errors related to `torch.compile()`, disable it:
+    ```bash
+    python train.py config/train_shakespeare_char.py --compile=False
+    ```
+    PyTorch 2.0's compilation is experimental and not available on all platforms.
+  </Accordion>
+</AccordionGroup>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="GPT-2 Reproduction" icon="robot" href="/training/gpt2-reproduction">
+    Scale up to reproducing GPT-2 on OpenWebText
+  </Card>
+  <Card title="Configuration Reference" icon="sliders" href="/training/configuration">
+    Complete guide to all training parameters
+  </Card>
+</CardGroup>

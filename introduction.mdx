@@ -1,0 +1,95 @@
+---
+title: "Introduction to nanoGPT"
+description: "The simplest, fastest repository for training and finetuning medium-sized GPT models"
+---
+
+<Note>
+**Update Nov 2025**: nanoGPT has a new and improved cousin called [nanochat](https://github.com/karpathy/nanochat). It is very likely you meant to use/find nanochat instead. nanoGPT (this repo) is now very old and deprecated but is left up for posterity.
+</Note>
+
+## Overview
+
+nanoGPT is the simplest, fastest repository for training and finetuning medium-sized GPTs. It is a rewrite of [minGPT](https://github.com/karpathy/minGPT) that prioritizes teeth over education.
+
+The code is remarkably simple and readable:
+- `train.py` - A ~300-line boilerplate training loop
+- `model.py` - A ~300-line GPT model definition that can optionally load GPT-2 weights from OpenAI
+
+That's it.
+
+### What Can You Do?
+
+<CardGroup cols={2}>
+  <Card title="Train from Scratch" icon="bolt">
+    Train new GPT models from scratch on your own datasets. Reproduce GPT-2 (124M) on OpenWebText in about 4 days on a single 8xA100 40GB node.
+  </Card>
+  
+  <Card title="Finetune Models" icon="wand-magic-sparkles">
+    Finetune pretrained checkpoints on your custom data. Start with GPT-2 models up to 1.3B parameters and adapt them to your specific use case.
+  </Card>
+  
+  <Card title="Simple & Hackable" icon="code">
+    The codebase is intentionally minimal and easy to understand. Hack it to your needs, modify architectures, or experiment with new ideas.
+  </Card>
+  
+  <Card title="Production Ready" icon="rocket">
+    Despite its simplicity, nanoGPT is fast and efficient. It uses PyTorch 2.0 compile, supports distributed training, and runs on GPUs, CPUs, and Apple Silicon.
+  </Card>
+</CardGroup>
+
+## Key Features
+
+### Simplicity First
+The entire training loop and model definition fit in ~600 lines of clean, readable Python. No unnecessary abstractions or complexity.
+
+### Multiple Training Modes
+- **Single GPU**: Perfect for experimentation and smaller models
+- **Multi-GPU (DDP)**: Scale to multiple GPUs on a single node
+- **Multi-Node**: Distribute training across multiple machines
+
+### Flexible Datasets
+- Character-level models (Shakespeare example included)
+- Token-level models using GPT-2 BPE tokenizer
+- Easy to add your own datasets
+
+### Platform Support
+- NVIDIA GPUs (CUDA)
+- Apple Silicon (MPS)
+- CPU (for testing and small models)
+
+### Pretrained Model Support
+Load and finetune OpenAI's GPT-2 checkpoints:
+- `gpt2` (124M parameters)
+- `gpt2-medium` (350M parameters)
+- `gpt2-large` (774M parameters)
+- `gpt2-xl` (1558M parameters)
+
+## Performance
+
+On OpenWebText with GPT-2 (124M):
+- **Training Time**: ~4 days on 8xA100 40GB
+- **Final Loss**: ~2.85 (matches finetuned GPT-2)
+
+Character-level Shakespeare:
+- **Training Time**: ~3 minutes on single A100
+- **Validation Loss**: 1.47
+
+<Tip>
+Because the code is so simple, it's very easy to hack to your needs. Whether you want to experiment with new architectures, try different training strategies, or adapt it for your specific use case, nanoGPT provides the perfect starting point.
+</Tip>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Install nanoGPT and its dependencies
+  </Card>
+  
+  <Card title="Quick Start" icon="play" href="/quickstart">
+    Train your first model in 5 minutes
+  </Card>
+</CardGroup>
+
+## Acknowledgements
+
+All nanoGPT experiments are powered by GPUs on [Lambda labs](https://lambdalabs.com). For more context on GPT and language modeling, check out Andrej Karpathy's [Zero To Hero series](https://karpathy.ai/zero-to-hero.html).

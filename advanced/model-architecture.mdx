@@ -1,0 +1,297 @@
+---
+title: "Model Architecture"
+description: "Deep dive into the GPT model architecture implementation in nanoGPT"
+---
+
+## Overview
+
+The nanoGPT model is a clean, minimal implementation of a GPT-style decoder-only transformer. The entire architecture is defined in a single ~300-line file (`model.py`) that closely follows the original GPT-2 architecture.
+
+## Core Components
+
+### GPTConfig
+
+The model configuration is defined using a dataclass:
+
+```python
+@dataclass
+class GPTConfig:
+    block_size: int = 1024
+    vocab_size: int = 50304  # padded to nearest multiple of 64
+    n_layer: int = 12
+    n_head: int = 12
+    n_embd: int = 768
+    dropout: float = 0.0
+    bias: bool = True
+```
+
+**Key Parameters:**
+- `block_size`: Maximum context length (default: 1024 tokens)
+- `vocab_size`: Size of vocabulary (50257 for GPT-2, padded to 50304 for efficiency)
+- `n_layer`: Number of transformer blocks
+- `n_head`: Number of attention heads per block
+- `n_embd`: Embedding dimension
+- `dropout`: Dropout rate (0.0 for pretraining, 0.1+ for finetuning)
+- `bias`: Whether to use bias in Linear and LayerNorm layers
+
+### Architecture Hierarchy
+
+The model follows this structure:
+
+```
+GPT
+├── Embedding Layer (wte)
+├── Position Embedding (wpe)
+├── Dropout
+├── Transformer Blocks (h) × n_layer
+│   └── Block
+│       ├── LayerNorm (ln_1)
+│       ├── CausalSelfAttention (attn)
+│       ├── LayerNorm (ln_2)
+│       └── MLP (mlp)
+├── Final LayerNorm (ln_f)
+└── Language Model Head (lm_head)
+```
+
+## CausalSelfAttention
+
+The attention mechanism is the heart of the transformer. Located in `model.py:29-76`.
+
+### Key Features
+
+**Flash Attention Integration:**
+```python
+self.flash = hasattr(torch.nn.functional, 'scaled_dot_product_attention')
+```
+
+The implementation automatically detects and uses Flash Attention (PyTorch >= 2.0) for significant speedups:
+
+```python
+if self.flash:
+    y = torch.nn.functional.scaled_dot_product_attention(
+        q, k, v, 
+        attn_mask=None, 
+        dropout_p=self.dropout if self.training else 0, 
+        is_causal=True
+    )
+else:
+    # Manual attention implementation
+    att = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(k.size(-1)))
+    att = att.masked_fill(self.bias[:,:,:T,:T] == 0, float('-inf'))
+    att = F.softmax(att, dim=-1)
+    att = self.attn_dropout(att)
+    y = att @ v
+```
+
+**Multi-Head Architecture:**
+- Splits embedding dimension across `n_head` heads
+- Each head has dimension `n_embd // n_head`
+- Processes all heads in batch for efficiency
+- Projects concatenated heads back to `n_embd` dimension
+
+### Projection Layers
+
+- `c_attn`: Projects input to concatenated Q, K, V (3 × n_embd)
+- `c_proj`: Projects attention output back to residual stream
+- Dropout applied after projection for regularization
+
+## MLP Block
+
+The feedforward network in `model.py:78-92`:
+
+```python
+class MLP(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.c_fc    = nn.Linear(config.n_embd, 4 * config.n_embd, bias=config.bias)
+        self.gelu    = nn.GELU()
+        self.c_proj  = nn.Linear(4 * config.n_embd, config.n_embd, bias=config.bias)
+        self.dropout = nn.Dropout(config.dropout)
+```
+
+**Architecture:**
+1. Expand from `n_embd` to `4 × n_embd` (standard GPT ratio)
+2. Apply GELU activation
+3. Project back to `n_embd`
+4. Apply dropout
+
+## Transformer Block
+
+Each block implements pre-normalization architecture (`model.py:94-106`):
+
+```python
+def forward(self, x):
+    x = x + self.attn(self.ln_1(x))  # Pre-norm + residual
+    x = x + self.mlp(self.ln_2(x))   # Pre-norm + residual
+    return x
+```
+
+**Key Design Choices:**
+- **Pre-LayerNorm**: Normalizes *before* attention/MLP (more stable training)
+- **Residual connections**: Direct paths for gradient flow
+- Clean separation of attention and feedforward computation
+
+## Custom LayerNorm
+
+Implements optional bias removal (`model.py:18-27`):
+
+```python
+class LayerNorm(nn.Module):
+    def __init__(self, ndim, bias):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(ndim))
+        self.bias = nn.Parameter(torch.zeros(ndim)) if bias else None
+```
+
+Setting `bias=False` provides slight improvements in speed and performance.
+
+## Weight Initialization
+
+Careful initialization strategy (`model.py:162-168`):
+
+```python
+def _init_weights(self, module):
+    if isinstance(module, nn.Linear):
+        torch.nn.init.normal_(module.weight, mean=0.0, std=0.02)
+        if module.bias is not None:
+            torch.nn.init.zeros_(module.bias)
+    elif isinstance(module, nn.Embedding):
+        torch.nn.init.normal_(module.weight, mean=0.0, std=0.02)
+```
+
+**Special scaled initialization** for residual projections (GPT-2 paper):
+```python
+if pn.endswith('c_proj.weight'):
+    torch.nn.init.normal_(p, mean=0.0, std=0.02/math.sqrt(2 * config.n_layer))
+```
+
+## Weight Tying
+
+The token embedding weights are shared with the output layer (`model.py:138`):
+
+```python
+self.transformer.wte.weight = self.lm_head.weight
+```
+
+This reduces parameters and often improves performance.
+
+## Parameter Counts
+
+### GPT-2 Model Variants
+
+From `model.py:216-221`:
+
+| Model | Layers | Heads | Embedding | Parameters |
+|-------|--------|-------|-----------|------------|
+| gpt2 (small) | 12 | 12 | 768 | 124M |
+| gpt2-medium | 24 | 16 | 1024 | 350M |
+| gpt2-large | 36 | 20 | 1280 | 774M |
+| gpt2-xl | 48 | 25 | 1600 | 1558M |
+
+### Parameter Breakdown (GPT-2 Small)
+
+From `transformer_sizing.ipynb`:
+
+- **Embeddings**: 31.67% (token + position embeddings)
+- **Attention blocks**: 1.90% per block
+  - LayerNorm: 0.0006%
+  - QKV projection: 1.42%
+  - Output projection: 0.47%
+- **MLP blocks**: 3.80% per block
+  - LayerNorm: 0.0006%
+  - Expansion: 1.90%
+  - Projection: 1.90%
+- **Transformer (all blocks)**: 68.32%
+- **Final LayerNorm**: 0.0006%
+- **Total**: 124,337,664 parameters
+
+## Forward Pass
+
+The forward method (`model.py:170-193`) handles both training and inference:
+
+```python
+def forward(self, idx, targets=None):
+    # Get embeddings
+    tok_emb = self.transformer.wte(idx)
+    pos_emb = self.transformer.wpe(pos)
+    x = self.transformer.drop(tok_emb + pos_emb)
+    
+    # Process through transformer blocks
+    for block in self.transformer.h:
+        x = block(x)
+    x = self.transformer.ln_f(x)
+    
+    if targets is not None:
+        # Training: compute loss over all positions
+        logits = self.lm_head(x)
+        loss = F.cross_entropy(logits.view(-1, logits.size(-1)), 
+                              targets.view(-1), ignore_index=-1)
+    else:
+        # Inference: only compute last position
+        logits = self.lm_head(x[:, [-1], :])
+        loss = None
+    
+    return logits, loss
+```
+
+**Inference optimization**: Only computes logits for the last token position during generation.
+
+## Generation
+
+Autoregressive text generation (`model.py:305-330`):
+
+```python
+@torch.no_grad()
+def generate(self, idx, max_new_tokens, temperature=1.0, top_k=None):
+    for _ in range(max_new_tokens):
+        # Crop context if needed
+        idx_cond = idx if idx.size(1) <= self.config.block_size 
+                   else idx[:, -self.config.block_size:]
+        # Get predictions
+        logits, _ = self(idx_cond)
+        logits = logits[:, -1, :] / temperature
+        # Optional top-k filtering
+        if top_k is not None:
+            v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
+            logits[logits < v[:, [-1]]] = -float('Inf')
+        # Sample and append
+        probs = F.softmax(logits, dim=-1)
+        idx_next = torch.multinomial(probs, num_samples=1)
+        idx = torch.cat((idx, idx_next), dim=1)
+    return idx
+```
+
+## Loading Pretrained Models
+
+Seamlessly load OpenAI GPT-2 checkpoints (`model.py:206-261`):
+
+```python
+model = GPT.from_pretrained('gpt2')  # or gpt2-medium, gpt2-large, gpt2-xl
+```
+
+Handles:
+- Weight transposition (OpenAI uses Conv1D)
+- Parameter name mapping
+- Configuration extraction
+
+## Model Surgery
+
+Crop context length if needed (`model.py:195-204`):
+
+```python
+def crop_block_size(self, block_size):
+    assert block_size <= self.config.block_size
+    self.config.block_size = block_size
+    self.transformer.wpe.weight = nn.Parameter(
+        self.transformer.wpe.weight[:block_size]
+    )
+    for block in self.transformer.h:
+        if hasattr(block.attn, 'bias'):
+            block.attn.bias = block.attn.bias[:,:,:block_size,:block_size]
+```
+
+## References
+
+- [GPT-2 Paper](https://d4mucfpksywv.cloudfront.net/better-language-models/language_models_are_unsupervised_multitask_learners.pdf)
+- [Attention is All You Need](https://arxiv.org/abs/1706.03762)
+- [Flash Attention](https://arxiv.org/abs/2205.14135)

@@ -1,0 +1,422 @@
+---
+title: "Scaling Laws and Model Sizing"
+description: "Understanding scaling laws and optimal model sizing for compute budgets"
+---
+
+## Overview
+
+Scaling laws help predict model performance and determine optimal model sizes for given compute budgets. NanoGPT includes analysis notebooks that implement findings from the Chinchilla paper.
+
+## Key Concepts
+
+### The 6ND Rule
+
+**Total training FLOPs** ≈ `6 × N × D`
+
+Where:
+- `N` = number of model parameters  
+- `D` = number of training tokens
+- Factor of 6 accounts for forward pass (2×) + backward pass (4×)
+
+**Example** (GPT-2 124M trained on 300B tokens):
+
+From `transformer_sizing.ipynb`:
+
+```python
+model_size = 124e6  # 124M parameters
+tokens_num = 300e9  # 300B tokens
+flops_needed = 6 * model_size * tokens_num
+# = 2.23 × 10^20 FLOPs
+
+# On 8×A100 at 30% MFU:
+a100_flops = 312e12  # 312 TFLOPS per GPU
+assumed_mfu = 0.3
+flops_throughput = a100_flops * 8 * assumed_mfu
+time_needed_s = flops_needed / flops_throughput
+print(f"Training time: {time_needed_s/3600/24:.2f} days")
+# Output: 3.46 days
+```
+
+This closely matches actual training time of ~4 days.
+
+## Chinchilla Scaling Laws
+
+The Chinchilla paper (2022) found that most LLMs are **under-trained** and **over-parameterized**.
+
+### Loss Prediction
+
+From `scaling_laws.ipynb`, the loss function:
+
+```python
+def L(N, D):
+    """
+    Approximates loss given N parameters and D dataset size (in tokens)
+    per Chinchilla paper Approach 3.
+    """
+    E = 1.69      # entropy of natural language
+    A = 406.4
+    B = 410.7  
+    alpha = 0.34
+    beta = 0.28
+    return A / (N ** alpha) + B / (D ** beta) + E
+```
+
+**Components:**
+- `A / (N ** alpha)`: Model size contribution
+- `B / (D ** beta)`: Dataset size contribution  
+- `E`: Irreducible entropy of natural language
+
+### Visualization
+
+```python
+import numpy as np
+import matplotlib.pyplot as plt
+
+ns = 10 ** np.arange(7, 11, step=2**-4)  # 10M to 100B params
+ds = 10 ** np.arange(9, 12, step=2**-4)  # 1B to 1T tokens
+
+# Create 2D grid of losses
+loss2d = np.array([[L(n, d) for d in ds] for n in ns])
+
+plt.contourf(np.log10(ds), np.log10(ns), loss2d, levels=30)
+plt.xlabel('log10(dataset size)')
+plt.ylabel('log10(model size)')  
+plt.colorbar(label='loss')
+```
+
+Shows how loss decreases with both model and data scaling.
+
+## Compute-Optimal Models
+
+### Finding Optimal N and D
+
+Given compute budget `C`, find `N` and `D` that minimize loss:
+
+```python
+def find_optimal(compute_budget):
+    """
+    Find optimal model size and dataset size for given compute budget.
+    Constraint: 6*N*D = C (compute budget)
+    """
+    # Sweep over model sizes
+    ns = 10 ** np.arange(7, 14, step=2**-8)
+    # Solve for D: D = C / (6*N)
+    ds = compute_budget / (6 * ns)
+    # Evaluate loss at each point
+    losses = L(ns, ds)
+    # Find minimum
+    best_idx = np.argmin(losses)
+    return ns[best_idx], ds[best_idx]
+```
+
+### Chinchilla Optimal Scaling
+
+From `scaling_laws.ipynb`, **Approach 2** results (most reliable):
+
+| Model Size | Optimal Tokens | Compute (FLOPs) |
+|------------|----------------|------------------|
+| 400M | 7.7B | 1.8 × 10^19 |
+| 1B | 20.0B | 1.2 × 10^20 |
+| 10B | 219.5B | 1.3 × 10^22 |
+| 67B | 1.7T | 6.8 × 10^23 |
+| 175B | 4.3T | 4.5 × 10^24 |
+| 280B | 7.1T | 1.2 × 10^25 |
+
+**Key insight:** Models should see roughly **20 tokens per parameter**.
+
+### Linear Regression Fit
+
+```python
+import numpy as np
+
+# Data from Chinchilla Approach 2
+raw = [
+    [400e6, 7.7e9],      # params, tokens
+    [1e9, 20.0e9],
+    [10e9, 219.5e9],
+    [67e9, 1.7e12],
+    [175e9, 4.3e12],
+    [280e9, 7.1e12],
+]
+
+# Fit log-log linear regression
+x = np.log10([r[0] for r in raw])  # log(params)
+y = np.log10([r[1] for r in raw])  # log(tokens)
+A = np.vstack([x, np.ones(len(x))]).T
+m, c = np.linalg.lstsq(A, y, rcond=None)[0]
+
+print(f"tokens = 10^({m:.3f} * log10(params) + {c:.3f})")
+# Output: tokens = 10^(1.041 * log10(params) + 0.935)
+
+# Simplified: tokens ≈ 8.6 * params^1.04 ≈ 10 * params
+```
+
+**Rule of thumb:** Train on `10 × N` tokens for N-parameter model.
+
+## GPT-2 Models Analysis
+
+### Parameter Counts
+
+From `scaling_laws.ipynb` and `model.py:216-221`:
+
+```python
+def gpt_params(seq_len, vocab_size, d_model, num_heads, num_layers):
+    ffw_size = 4 * d_model
+    embeddings = d_model * vocab_size + d_model * seq_len
+    attention = 3*d_model**2 + 3*d_model  # QKV
+    attproj = d_model**2 + d_model
+    ffw = d_model*ffw_size + ffw_size
+    ffwproj = ffw_size*d_model + d_model  
+    layernorms = 2*2*d_model
+    ln_f = 2*d_model
+    dense = d_model*vocab_size
+    # Embeddings not counted (standard practice)
+    total = num_layers*(attention + attproj + ffw + ffwproj + layernorms) + ln_f + dense
+    return total
+
+# GPT-2 Small
+gpt2 = dict(seq_len=1024, vocab_size=50257, d_model=768, num_heads=12, num_layers=12)
+print(f"GPT-2 params: {gpt_params(**gpt2)/1e6:.2f}M")  
+# Output: 123.65M (matches reported 124M)
+```
+
+### Optimal Training Tokens
+
+For GPT-2 124M:
+
+```python
+xquery = 124e6  # model size
+# Using fitted scaling law
+yquery = 10**(1.041 * np.log10(xquery) + 0.935)
+print(f"Optimal tokens for {xquery/1e6:.0f}M params: {yquery/1e9:.2f}B")
+# Output: ~2.3B tokens
+```
+
+**Actual GPT-2 training:** Unknown but estimated at 40-100B tokens.
+
+GPT-2 was likely **over-trained** by Chinchilla standards (good for quality, expensive for compute).
+
+## Practical Model Sizing
+
+### Given Compute Budget
+
+**Scenario:** You have 8×A100 GPUs for 1 week
+
+```python
+# Available compute
+gpu_flops = 312e12  # A100 bfloat16
+num_gpus = 8
+mfu = 0.3  # assume 30% utilization
+time_seconds = 7 * 24 * 3600  # 1 week
+
+total_flops = gpu_flops * num_gpus * mfu * time_seconds
+print(f"Total compute: {total_flops:.2e} FLOPs")
+# Output: 1.45 × 10^21 FLOPs
+
+# Find optimal N, D
+ns = 10 ** np.arange(7, 11, step=2**-8)
+ds = total_flops / (6 * ns)
+losses = L(ns, ds)
+best_idx = np.argmin(losses)
+
+print(f"Optimal model size: {ns[best_idx]/1e9:.2f}B params")
+print(f"Optimal tokens: {ds[best_idx]/1e9:.2f}B tokens")
+```
+
+### Given Model Size
+
+**Scenario:** You want to train a 1B parameter model optimally
+
+```python
+model_size = 1e9  # 1B parameters
+optimal_tokens = 10**(1.041 * np.log10(model_size) + 0.935)
+
+print(f"Optimal tokens: {optimal_tokens/1e9:.2f}B")
+# Output: ~19B tokens
+
+flops_needed = 6 * model_size * optimal_tokens
+print(f"Compute needed: {flops_needed:.2e} FLOPs")
+# Output: 1.14 × 10^20 FLOPs
+
+# Training time on 8×A100
+flops_per_second = 312e12 * 8 * 0.3  # 30% MFU
+time_needed = flops_needed / flops_per_second
+print(f"Training time: {time_needed/3600/24:.1f} days")
+# Output: ~1.7 days
+```
+
+## Training Efficiency
+
+### Over-Training vs Under-Training
+
+**Under-trained** (too few tokens):
+- Faster to train
+- Lower inference cost (smaller model)
+- Worse final performance
+- More compute-efficient
+
+**Over-trained** (too many tokens):
+- Slower to train  
+- Higher inference cost (larger model)
+- Better final performance
+- Less compute-efficient but better quality
+
+**Trade-off depends on use case:**
+- Research/benchmarks: follow Chinchilla scaling
+- Production: over-train for better quality per inference
+
+### Tokens Per Parameter Ratio
+
+From various models:
+
+| Model | Params | Tokens | Ratio | Notes |
+|-------|--------|--------|-------|-------|
+| GPT-3 | 175B | ~300B | 1.7 | Under-trained |
+| Chinchilla | 70B | 1.4T | 20 | Optimal |
+| LLaMA | 7B | 1.0T | 143 | Over-trained |
+| LLaMA | 65B | 1.4T | 22 | Near-optimal |
+
+**nanoGPT recommendation:** Target 10-20 tokens per parameter for good balance.
+
+## Memory and Throughput
+
+### Checkpoint Size
+
+From `transformer_sizing.ipynb`:
+
+```python
+params_bytes = params_total * 4  # fp32
+adam_buffers = 2 * params_bytes  # momentum + variance
+checkpoint_size = params_bytes + adam_buffers
+
+print(f"Checkpoint size: {checkpoint_size / 1e9:.2f} GB")
+# GPT-2 124M: ~1.5 GB
+```
+
+**Scaling:**
+- 1B params → ~12 GB checkpoint
+- 10B params → ~120 GB checkpoint
+- 100B params → ~1.2 TB checkpoint
+
+### GPU Memory Usage
+
+Rough breakdown:
+- **Parameters + optimizer**: 3.7% (GPT-2 124M on A100 40GB)
+- **Activations** (forward + backward): ~90%
+- **Overhead**: ~6%
+
+Larger models shift balance toward parameters.
+
+## FLOP Calculations
+
+### Detailed FLOP Accounting
+
+From `transformer_sizing.ipynb`:
+
+```python
+def flops_per_iteration(n_layer, n_head, n_embd, block_size, vocab_size, batch_size):
+    head_size = n_embd // n_head
+    
+    # Attention per layer
+    attn_kqv = 2 * block_size * (n_embd * 3*n_embd)
+    attn_scores = 2 * block_size * block_size * n_embd
+    attn_reduce = 2 * n_head * (block_size * block_size * head_size)
+    attn_proj = 2 * block_size * (n_embd * n_embd)
+    attention = attn_kqv + attn_scores + attn_reduce + attn_proj
+    
+    # MLP per layer
+    ffw_size = 4 * n_embd
+    mlp_ffw1 = 2 * block_size * (n_embd * ffw_size)
+    mlp_ffw2 = 2 * block_size * (ffw_size * n_embd)
+    mlp = mlp_ffw1 + mlp_ffw2
+    
+    # Transformer + output
+    transformer = n_layer * (attention + mlp)
+    dense = 2 * block_size * (n_embd * vocab_size)
+    
+    # Forward + backward
+    forward = transformer + dense
+    backward = 2 * forward
+    total = forward + backward
+    
+    return total * batch_size
+```
+
+### FLOP Breakdown (GPT-2 124M)
+
+From analysis:
+
+| Component | FLOPs | Ratio |
+|-----------|-------|-------|
+| Attention (all layers) | 8.1 × 10^12 | 2.8% |
+| MLP (all layers) | 9.7 × 10^12 | 3.3% |
+| Transformer blocks | 212.6 × 10^12 | 72.9% |
+| Output layer | 79.0 × 10^12 | 27.1% |
+| **Forward total** | 291.6 × 10^12 | 100% |
+| **Backward** | 583.3 × 10^12 | 200% |
+| **Total** | 874.9 × 10^12 | 300% |
+
+## Model Flops Utilization (MFU)
+
+### Calculation
+
+From `model.py:289-303`:
+
+```python
+def estimate_mfu(self, fwdbwd_per_iter, dt):
+    N = self.get_num_params()
+    L, H, Q, T = self.config.n_layer, self.config.n_head, \
+                 self.config.n_embd//self.config.n_head, self.config.block_size
+    
+    # Approximate FLOPs (PaLM paper formula)
+    flops_per_token = 6*N + 12*L*H*Q*T
+    flops_per_fwdbwd = flops_per_token * T
+    flops_per_iter = flops_per_fwdbwd * fwdbwd_per_iter
+    
+    # Achieved vs promised
+    flops_achieved = flops_per_iter / dt
+    flops_promised = 312e12  # A100 bfloat16
+    
+    return flops_achieved / flops_promised
+```
+
+**Example** (GPT-2 124M, batch=100, 755ms/iter):
+
+```python
+mfu = estimate_mfu(batch_size=100, dt=0.755)
+print(f"MFU: {mfu*100:.2f}%")  # 37.14%
+```
+
+## Scaling Recommendations
+
+### Quick Reference
+
+**For research/experiments:**
+- Use Chinchilla ratios (20 tokens per param)
+- Maximizes performance per FLOP
+- Model: 1B → Train on: 20B tokens
+
+**For production:**  
+- Over-train by 2-10× tokens
+- Better quality per inference
+- Model: 1B → Train on: 40-200B tokens
+
+**For nanoGPT:**
+- Start with 10× ratio as baseline
+- 124M model → 1.2B tokens minimum
+- Scale up tokens if compute allows
+
+### Choosing Model Size
+
+1. **Determine compute budget** (GPU × time)
+2. **Calculate total FLOPs** available  
+3. **Use scaling laws** to find optimal N and D
+4. **Adjust** based on inference cost preferences
+
+## References
+
+- [Chinchilla Paper](https://arxiv.org/abs/2203.15556) - Optimal scaling laws
+- [GPT-3 Paper](https://arxiv.org/abs/2005.14165) - Original scaling analysis  
+- [PaLM Paper](https://arxiv.org/abs/2204.02311) - FLOP calculations
+- [Kaplan et al.](https://arxiv.org/abs/2001.08361) - Early scaling laws
+- [FLOP Calculus Blog](https://medium.com/@dzmitrybahdanau/the-flops-calculus-of-language-model-training-3b19c1f025e4)

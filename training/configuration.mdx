@@ -1,0 +1,685 @@
+---
+title: Training Configuration
+description: Complete reference for all training parameters and configuration options
+---
+
+## Overview
+
+nanoGPT uses a simple configuration system where parameters can be set via:
+1. **Default values** in `train.py`
+2. **Config files** (e.g., `config/train_gpt2.py`)
+3. **Command-line arguments** (e.g., `--batch_size=32`)
+
+Priority: Command-line > Config file > Defaults
+
+## Configuration System
+
+### The Configurator
+
+The `configurator.py` script handles configuration overrides:
+
+```python
+# From train.py
+config_keys = [k for k,v in globals().items() 
+               if not k.startswith('_') and isinstance(v, (int, float, bool, str))]
+exec(open('configurator.py').read())  # overrides from command line or config file
+config = {k: globals()[k] for k in config_keys}  # will be useful for logging
+```
+
+### Using Config Files
+
+Create a config file (e.g., `config/my_config.py`):
+
+```python
+# Model
+n_layer = 12
+n_head = 12
+n_embd = 768
+
+# Training
+batch_size = 32
+learning_rate = 6e-4
+max_iters = 100000
+
+# Data
+dataset = 'openwebtext'
+out_dir = 'out-my-experiment'
+```
+
+Run with config file:
+
+```bash
+python train.py config/my_config.py
+```
+
+### Command-Line Overrides
+
+Override any parameter from the command line:
+
+```bash
+python train.py config/my_config.py --batch_size=64 --learning_rate=3e-4
+```
+
+Or without a config file:
+
+```bash
+python train.py --dataset=shakespeare_char --max_iters=5000 --compile=False
+```
+
+## Parameter Reference
+
+### I/O Parameters
+
+<ParamField path="out_dir" type="string" default="'out'">
+  Output directory for checkpoints and logs.
+  
+  ```python
+  out_dir = 'out-shakespeare-char'
+  ```
+</ParamField>
+
+<ParamField path="eval_interval" type="int" default="2000">
+  Number of iterations between evaluations on train/val sets.
+  
+  ```python
+  eval_interval = 1000  # Evaluate every 1000 iterations
+  ```
+</ParamField>
+
+<ParamField path="log_interval" type="int" default="1">
+  Number of iterations between logging to console.
+  
+  ```python
+  log_interval = 10  # Log every 10 iterations
+  ```
+</ParamField>
+
+<ParamField path="eval_iters" type="int" default="200">
+  Number of iterations to use when estimating train/val loss.
+  
+  ```python
+  eval_iters = 200  # Average loss over 200 batches
+  ```
+  
+  Higher = more accurate but slower evaluation.
+</ParamField>
+
+<ParamField path="eval_only" type="bool" default="False">
+  If True, run evaluation once and exit (no training).
+  
+  ```python
+  eval_only = True  # Useful for testing pretrained models
+  ```
+</ParamField>
+
+<ParamField path="always_save_checkpoint" type="bool" default="True">
+  If True, save checkpoint after every evaluation. If False, only save when validation loss improves.
+  
+  ```python
+  always_save_checkpoint = False  # Save space on small datasets
+  ```
+</ParamField>
+
+<ParamField path="init_from" type="string" default="'scratch'">
+  How to initialize the model. Options:
+  - `'scratch'` - Random initialization
+  - `'resume'` - Resume from checkpoint in `out_dir/ckpt.pt`
+  - `'gpt2'`, `'gpt2-medium'`, `'gpt2-large'`, `'gpt2-xl'` - Load OpenAI weights
+  
+  ```python
+  init_from = 'gpt2'  # Start from pretrained GPT-2
+  ```
+</ParamField>
+
+### Weights & Biases
+
+<ParamField path="wandb_log" type="bool" default="False">
+  Enable logging to Weights & Biases.
+  
+  ```python
+  wandb_log = True
+  ```
+</ParamField>
+
+<ParamField path="wandb_project" type="string" default="'owt'">
+  W&B project name.
+  
+  ```python
+  wandb_project = 'my-gpt-experiments'
+  ```
+</ParamField>
+
+<ParamField path="wandb_run_name" type="string" default="'gpt2'">
+  W&B run name.
+  
+  ```python
+  wandb_run_name = 'gpt2-124M-run1'
+  ```
+</ParamField>
+
+### Data Parameters
+
+<ParamField path="dataset" type="string" default="'openwebtext'">
+  Dataset name (must have corresponding folder in `data/`).
+  
+  ```python
+  dataset = 'shakespeare_char'  # Uses data/shakespeare_char/
+  ```
+</ParamField>
+
+<ParamField path="gradient_accumulation_steps" type="int" default="40">
+  Number of micro-batches to accumulate gradients over before optimizer step.
+  
+  ```python
+  gradient_accumulation_steps = 5  # Simulate 5x larger batch
+  ```
+  
+  Effective batch size = `batch_size × gradient_accumulation_steps × num_gpus`
+</ParamField>
+
+<ParamField path="batch_size" type="int" default="12">
+  Micro-batch size per GPU.
+  
+  ```python
+  batch_size = 32  # Sequences per micro-batch
+  ```
+  
+  Reduce if you run out of memory.
+</ParamField>
+
+<ParamField path="block_size" type="int" default="1024">
+  Maximum context length (sequence length).
+  
+  ```python
+  block_size = 256  # Shorter context for small models
+  ```
+  
+  Must be ≤ model's maximum context size.
+</ParamField>
+
+### Model Parameters
+
+<ParamField path="n_layer" type="int" default="12">
+  Number of transformer layers.
+  
+  ```python
+  n_layer = 6  # Shallow model for quick experiments
+  ```
+</ParamField>
+
+<ParamField path="n_head" type="int" default="12">
+  Number of attention heads per layer.
+  
+  ```python
+  n_head = 8
+  ```
+  
+  Must divide `n_embd` evenly.
+</ParamField>
+
+<ParamField path="n_embd" type="int" default="768">
+  Embedding dimension (model width).
+  
+  ```python
+  n_embd = 512
+  ```
+  
+  GPT-2 sizes: 768 (124M), 1024 (350M), 1280 (774M), 1600 (1.5B)
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout probability.
+  
+  ```python
+  dropout = 0.1  # Add regularization for fine-tuning
+  ```
+  
+  Use 0.0 for pretraining, 0.1-0.2 for fine-tuning.
+</ParamField>
+
+<ParamField path="bias" type="bool" default="False">
+  Whether to use bias in LayerNorm and Linear layers.
+  
+  ```python
+  bias = True  # Enable bias (not recommended)
+  ```
+  
+  GPT-2 and modern LLMs use `False`.
+</ParamField>
+
+### Optimizer Parameters (AdamW)
+
+<ParamField path="learning_rate" type="float" default="6e-4">
+  Maximum learning rate.
+  
+  ```python
+  learning_rate = 3e-4  # Common for smaller models
+  ```
+</ParamField>
+
+<ParamField path="max_iters" type="int" default="600000">
+  Total number of training iterations.
+  
+  ```python
+  max_iters = 100000  # Shorter training run
+  ```
+</ParamField>
+
+<ParamField path="weight_decay" type="float" default="1e-1">
+  L2 regularization strength.
+  
+  ```python
+  weight_decay = 0.1  # Strong regularization
+  ```
+</ParamField>
+
+<ParamField path="beta1" type="float" default="0.9">
+  Adam beta1 (momentum).
+  
+  ```python
+  beta1 = 0.9  # Standard value
+  ```
+</ParamField>
+
+<ParamField path="beta2" type="float" default="0.95">
+  Adam beta2 (variance).
+  
+  ```python
+  beta2 = 0.99  # Higher for small batch sizes
+  ```
+</ParamField>
+
+<ParamField path="grad_clip" type="float" default="1.0">
+  Gradient clipping threshold (0.0 = disabled).
+  
+  ```python
+  grad_clip = 1.0  # Clip gradients to prevent explosion
+  ```
+</ParamField>
+
+### Learning Rate Schedule
+
+<ParamField path="decay_lr" type="bool" default="True">
+  Whether to use cosine learning rate decay.
+  
+  ```python
+  decay_lr = False  # Constant learning rate (for fine-tuning)
+  ```
+</ParamField>
+
+<ParamField path="warmup_iters" type="int" default="2000">
+  Number of iterations for linear warmup.
+  
+  ```python
+  warmup_iters = 1000  # Shorter warmup
+  ```
+</ParamField>
+
+<ParamField path="lr_decay_iters" type="int" default="600000">
+  Number of iterations for cosine decay (typically = `max_iters`).
+  
+  ```python
+  lr_decay_iters = 100000
+  ```
+</ParamField>
+
+<ParamField path="min_lr" type="float" default="6e-5">
+  Minimum learning rate (end of cosine decay).
+  
+  ```python
+  min_lr = 1e-5  # 10% of max_lr is common
+  ```
+</ParamField>
+
+### Distributed Training
+
+<ParamField path="backend" type="string" default="'nccl'">
+  PyTorch distributed backend. Options: `'nccl'` (GPU), `'gloo'` (CPU).
+  
+  ```python
+  backend = 'nccl'  # Best for multi-GPU
+  ```
+</ParamField>
+
+### System Parameters
+
+<ParamField path="device" type="string" default="'cuda'">
+  Device to train on.
+  
+  ```python
+  device = 'cuda'      # NVIDIA GPU
+  device = 'cpu'       # CPU only
+  device = 'mps'       # Apple Silicon
+  device = 'cuda:0'    # Specific GPU
+  ```
+</ParamField>
+
+<ParamField path="dtype" type="string" default="'bfloat16' or 'float16'">
+  Data type for mixed precision training.
+  
+  ```python
+  dtype = 'bfloat16'   # A100 (Ampere+)
+  dtype = 'float16'    # Older GPUs
+  dtype = 'float32'    # No mixed precision
+  ```
+  
+  Default is `'bfloat16'` if supported, else `'float16'`.
+</ParamField>
+
+<ParamField path="compile" type="bool" default="True">
+  Use PyTorch 2.0 compilation for speedup.
+  
+  ```python
+  compile = False  # Disable if errors occur
+  ```
+  
+  Requires PyTorch 2.0+. Can provide 40-50% speedup.
+</ParamField>
+
+## Example Configurations
+
+### Tiny Model (CPU Training)
+
+```python
+# config/train_tiny.py
+out_dir = 'out-tiny'
+eval_interval = 250
+eval_iters = 50
+log_interval = 10
+
+dataset = 'shakespeare_char'
+batch_size = 8
+block_size = 64
+gradient_accumulation_steps = 1
+
+n_layer = 4
+n_head = 4
+n_embd = 128
+dropout = 0.1
+
+learning_rate = 1e-3
+max_iters = 2000
+lr_decay_iters = 2000
+min_lr = 1e-4
+
+device = 'cpu'
+compile = False
+```
+
+### Medium Model (Single GPU)
+
+```python
+# config/train_medium.py
+out_dir = 'out-medium'
+eval_interval = 500
+eval_iters = 200
+log_interval = 10
+
+dataset = 'openwebtext'
+batch_size = 32
+block_size = 512
+gradient_accumulation_steps = 4
+
+n_layer = 8
+n_head = 8
+n_embd = 512
+dropout = 0.0
+
+learning_rate = 6e-4
+max_iters = 100000
+lr_decay_iters = 100000
+min_lr = 6e-5
+
+compile = True
+```
+
+### GPT-2 (124M) - 8 GPUs
+
+```python
+# config/train_gpt2.py
+wandb_log = True
+wandb_project = 'owt'
+wandb_run_name = 'gpt2-124M'
+
+batch_size = 12
+block_size = 1024
+gradient_accumulation_steps = 5 * 8  # 40 total, 5 per GPU
+
+max_iters = 600000
+lr_decay_iters = 600000
+
+eval_interval = 1000
+eval_iters = 200
+log_interval = 10
+
+weight_decay = 1e-1
+```
+
+### Fine-tuning Configuration
+
+```python
+# config/finetune_shakespeare.py
+import time
+
+out_dir = 'out-shakespeare'
+eval_interval = 5
+eval_iters = 40
+wandb_log = False
+
+dataset = 'shakespeare'
+init_from = 'gpt2-xl'  # Start from largest GPT-2
+
+always_save_checkpoint = False  # Only save improvements
+
+batch_size = 1
+gradient_accumulation_steps = 32
+max_iters = 20  # Quick fine-tuning
+
+learning_rate = 3e-5  # Low LR for fine-tuning
+decay_lr = False      # Constant LR
+```
+
+## Configuration Best Practices
+
+### 1. Compute Your Effective Batch Size
+
+```python
+effective_batch_size = batch_size * gradient_accumulation_steps * num_gpus
+tokens_per_iter = effective_batch_size * block_size
+```
+
+Target 0.5M tokens/iter for GPT-2 scale models.
+
+### 2. Scale Learning Rate with Batch Size
+
+Rule of thumb: LR ∝ √(batch size)
+
+```python
+# Base: batch_size=12, lr=6e-4
+# Double batch: batch_size=24, lr=8.5e-4  (√2 * 6e-4)
+```
+
+### 3. Set Decay Iterations = Max Iterations
+
+```python
+max_iters = 100000
+lr_decay_iters = 100000  # Full cosine decay
+```
+
+### 4. Warmup = 1-2% of Training
+
+```python
+max_iters = 100000
+warmup_iters = 2000  # 2% warmup
+```
+
+### 5. Gradient Accumulation for Memory
+
+If OOM, reduce `batch_size` and increase `gradient_accumulation_steps`:
+
+```python
+# Before (OOM)
+batch_size = 32
+gradient_accumulation_steps = 1
+
+# After (same effective batch, less memory)
+batch_size = 8
+gradient_accumulation_steps = 4
+```
+
+### 6. Evaluation Frequency
+
+```python
+# Quick experiments
+eval_interval = 100  # Frequent evaluation
+
+# Long training runs  
+eval_interval = 2000  # Less frequent
+```
+
+Frequent evaluation slows training but provides better monitoring.
+
+### 7. Dropout for Fine-tuning Only
+
+```python
+# Pretraining
+dropout = 0.0
+
+# Fine-tuning
+dropout = 0.1  # or 0.2
+```
+
+## Advanced Configuration
+
+### Modify Defaults in train.py
+
+For permanent changes, edit defaults directly:
+
+```python
+# In train.py, around line 34
+out_dir = 'my_default_dir'
+learning_rate = 3e-4
+# ... etc
+```
+
+### Environment Variables
+
+Some settings come from environment:
+
+```bash
+# For DDP (set by torchrun)
+RANK=0
+LOCAL_RANK=0  
+WORLD_SIZE=8
+
+# For NCCL
+NCCL_IB_DISABLE=1  # Disable InfiniBand
+NCCL_DEBUG=INFO    # Debug logging
+NCCL_TIMEOUT=3600  # Timeout in seconds
+```
+
+### Programmatic Configuration
+
+Generate configs dynamically:
+
+```python
+# generate_config.py
+import sys
+
+n_layer = int(sys.argv[1])
+n_embd = int(sys.argv[2])
+
+config = f"""
+out_dir = 'out-L{n_layer}-E{n_embd}'
+n_layer = {n_layer}
+n_embd = {n_embd}
+n_head = {n_embd // 64}
+"""
+
+with open(f'config/L{n_layer}_E{n_embd}.py', 'w') as f:
+    f.write(config)
+```
+
+Usage:
+```bash
+python generate_config.py 12 768
+python train.py config/L12_E768.py
+```
+
+## Configuration Validation
+
+The training script validates critical parameters:
+
+```python
+# Gradient accumulation must be divisible by world size
+assert gradient_accumulation_steps % ddp_world_size == 0
+
+# Block size must fit in model
+assert block_size <= model.config.block_size
+
+# Embedding dimension must be divisible by number of heads
+assert n_embd % n_head == 0
+```
+
+## Troubleshooting Configuration
+
+<AccordionGroup>
+  <Accordion title="Unknown config key error">
+    If you get `Unknown config key: xyz`, the parameter:
+    - Is not defined in `train.py` defaults
+    - Has a typo in the name
+    - Should be added to the defaults first
+    
+    Check `train.py` for the correct parameter name.
+  </Accordion>
+  
+  <Accordion title="Type mismatch error">
+    If you get type mismatch, ensure command-line values match default types:
+    ```bash
+    # Wrong: passing string to int
+    python train.py --max_iters=100k  
+    
+    # Correct
+    python train.py --max_iters=100000
+    ```
+  </Accordion>
+  
+  <Accordion title="Configuration not applied">
+    Check priority order:
+    1. Command-line args (highest priority)
+    2. Config file
+    3. Defaults in train.py (lowest priority)
+    
+    Command-line always overrides config file.
+  </Accordion>
+</AccordionGroup>
+
+## Configuration Templates
+
+Common templates to start from:
+
+<CardGroup cols={2}>
+  <Card title="Character-Level" icon="font" href="/training/character-level">
+    `config/train_shakespeare_char.py` - Small datasets
+  </Card>
+  <Card title="GPT-2 124M" icon="robot" href="/training/gpt2-reproduction">
+    `config/train_gpt2.py` - Full scale training
+  </Card>
+  <Card title="Fine-tuning" icon="wand-magic-sparkles" href="/fine-tuning/overview">
+    `config/finetune_shakespeare.py` - Transfer learning
+  </Card>
+  <Card title="Evaluation" icon="chart-line" href="/evaluation/baselines">
+    `config/eval_gpt2.py` - Baseline evaluation
+  </Card>
+</CardGroup>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Training Overview" icon="graduation-cap" href="/training/overview">
+    Learn about the training pipeline
+  </Card>
+  <Card title="Distributed Training" icon="server" href="/training/distributed-training">
+    Scale to multiple GPUs
+  </Card>
+</CardGroup>

@@ -1,0 +1,487 @@
+---
+title: "Benchmarking Guide"
+description: "Tools and techniques for benchmarking and profiling nanoGPT"
+---
+
+## Overview
+
+NanoGPT provides `bench.py`, a streamlined benchmarking script that focuses on the core training loop without the complexity of the full training script.
+
+## Quick Benchmarking
+
+### Basic Usage
+
+```bash
+python bench.py
+```
+
+Runs a simple benchmark with default settings:
+- Model: GPT-2 124M (12 layers, 12 heads, 768 embedding)
+- Batch size: 12
+- Block size: 1024
+- Mixed precision: bfloat16 (if supported) or float16
+- torch.compile: enabled
+
+### Expected Output
+
+```
+number of parameters: 123.65M
+Compiling model...
+0/10 loss: 10.9821
+...
+9/10 loss: 10.8234
+0/20 loss: 10.7891
+...
+19/20 loss: 10.5432
+time per iteration: 135.42ms, MFU: 37.14%
+```
+
+## Configuration
+
+Benchmark parameters can be configured via `configurator.py` overrides:
+
+```bash
+python bench.py --batch_size=8 --compile=False --dtype=float32
+```
+
+### Available Options
+
+From `bench.py:12-21`:
+
+```python
+batch_size = 12
+block_size = 1024
+bias = False
+real_data = True  # use real data vs random
+seed = 1337
+device = 'cuda'
+dtype = 'bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else 'float16'
+compile = True
+profile = False  # enable PyTorch profiler
+```
+
+## Benchmark Modes
+
+### Simple Benchmarking (Default)
+
+From `bench.py:96-117`:
+
+```python
+torch.cuda.synchronize()
+for stage, num_steps in enumerate([10, 20]):
+    t0 = time.time()
+    X, Y = get_batch('train')
+    for k in range(num_steps):
+        with ctx:
+            logits, loss = model(X, Y)
+        X, Y = get_batch('train')
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        optimizer.step()
+        lossf = loss.item()
+        print(f"{k}/{num_steps} loss: {lossf:.4f}")
+    torch.cuda.synchronize()
+    t1 = time.time()
+    dt = t1-t0
+    mfu = model.estimate_mfu(batch_size * 1 * num_steps, dt)
+    if stage == 1:
+        print(f"time per iteration: {dt/num_steps*1000:.4f}ms, MFU: {mfu*100:.2f}%")
+```
+
+**Process:**
+1. **Stage 0**: 10 iterations of burn-in (warm up caches, compile)
+2. **Stage 1**: 20 iterations of actual benchmark
+3. Reports average time per iteration and MFU
+
+### Profiling Mode
+
+Enable detailed profiling:
+
+```bash
+python bench.py --profile=True
+```
+
+From `bench.py:66-94`:
+
+```python
+wait, warmup, active = 5, 5, 5
+num_steps = wait + warmup + active
+
+with torch.profiler.profile(
+    activities=[
+        torch.profiler.ProfilerActivity.CPU,
+        torch.profiler.ProfilerActivity.CUDA
+    ],
+    schedule=torch.profiler.schedule(
+        wait=wait, warmup=warmup, active=active, repeat=1
+    ),
+    on_trace_ready=torch.profiler.tensorboard_trace_handler('./bench_log'),
+    record_shapes=False,
+    profile_memory=False,
+    with_stack=False,
+    with_flops=True,
+    with_modules=False,
+) as prof:
+    X, Y = get_batch('train')
+    for k in range(num_steps):
+        with ctx:
+            logits, loss = model(X, Y)
+        X, Y = get_batch('train')
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        optimizer.step()
+        lossf = loss.item()
+        print(f"{k}/{num_steps} loss: {lossf:.4f}")
+        prof.step()
+```
+
+**Profile stages:**
+- **Wait**: 5 steps (ignore)
+- **Warmup**: 5 steps (warm up, ignore)  
+- **Active**: 5 steps (profile these)
+
+**Output**: Trace files in `./bench_log/` for TensorBoard
+
+## Analyzing Profiler Results
+
+### View in TensorBoard
+
+```bash
+tensorboard --logdir=./bench_log
+```
+
+Navigate to the PyTorch Profiler tab to see:
+- Operator time breakdown
+- Kernel launch statistics  
+- Memory usage patterns
+- GPU utilization
+
+### Key Metrics to Look For
+
+**GPU Utilization:**
+- Target: >90% GPU time utilization
+- Low utilization indicates CPU bottlenecks or data loading issues
+
+**Kernel Time:**
+- Dominant operations should be matmuls (GEMM kernels)
+- Large time in other operations may indicate inefficiencies
+
+**Memory Bandwidth:**
+- A100 has 1.5-2 TB/s memory bandwidth
+- Compare achieved bandwidth to theoretical max
+
+## Data Loading Options
+
+### Real Data (Default)
+
+From `bench.py:33-43`:
+
+```python
+if real_data:
+    dataset = 'openwebtext'
+    data_dir = os.path.join('data', dataset)
+    train_data = np.memmap(os.path.join(data_dir, 'train.bin'), dtype=np.uint16, mode='r')
+    def get_batch(split):
+        data = train_data
+        ix = torch.randint(len(data) - block_size, (batch_size,))
+        x = torch.stack([torch.from_numpy((data[i:i+block_size]).astype(np.int64)) for i in ix])
+        y = torch.stack([torch.from_numpy((data[i+1:i+1+block_size]).astype(np.int64)) for i in ix])
+        x, y = x.pin_memory().to(device, non_blocking=True), y.pin_memory().to(device, non_blocking=True)
+        return x, y
+```
+
+Requires prepared dataset (see [Data Preparation](/getting-started/data-preparation)).
+
+### Random Data
+
+For pure compute benchmarking:
+
+```bash
+python bench.py --real_data=False
+```
+
+From `bench.py:44-48`:
+```python
+else:
+    x = torch.randint(50304, (batch_size, block_size), device=device)
+    y = torch.randint(50304, (batch_size, block_size), device=device)
+    get_batch = lambda split: (x, y)
+```
+
+Removes data loading overhead from benchmarks.
+
+## Model Configuration
+
+Benchmark different model sizes from `bench.py:51-56`:
+
+```python
+gptconf = GPTConfig(
+    block_size = block_size,
+    n_layer = 12, n_head = 12, n_embd = 768,  # GPT-2 124M
+    dropout = 0,
+    bias = bias,
+)
+```
+
+**Common configurations:**
+
+```bash
+# GPT-2 small (124M)
+python bench.py
+
+# GPT-2 medium (350M)
+python bench.py --n_layer=24 --n_head=16 --n_embd=1024
+
+# GPT-2 large (774M)
+python bench.py --n_layer=36 --n_head=20 --n_embd=1280
+
+# GPT-2 XL (1.5B)
+python bench.py --n_layer=48 --n_head=25 --n_embd=1600
+```
+
+## Measuring MFU
+
+### Model FLOPs Utilization
+
+MFU measures what percentage of the GPU's theoretical peak FLOPs you achieve.
+
+From `model.py:289-303`:
+
+```python
+def estimate_mfu(self, fwdbwd_per_iter, dt):
+    N = self.get_num_params()
+    cfg = self.config
+    L, H, Q, T = cfg.n_layer, cfg.n_head, cfg.n_embd//cfg.n_head, cfg.block_size
+    flops_per_token = 6*N + 12*L*H*Q*T
+    flops_per_fwdbwd = flops_per_token * T
+    flops_per_iter = flops_per_fwdbwd * fwdbwd_per_iter
+    flops_achieved = flops_per_iter * (1.0/dt)
+    flops_promised = 312e12  # A100 GPU bfloat16 peak flops
+    mfu = flops_achieved / flops_promised
+    return mfu
+```
+
+**Interpretation:**
+- **37%+**: Good for small models on single GPU
+- **50%+**: Excellent, near state-of-the-art
+- **<25%**: Indicates bottlenecks or inefficiencies
+
+### Hardware Peak FLOPS
+
+| GPU | Peak FP16/BF16 TFLOPS | Peak TF32 TFLOPS |
+|-----|----------------------|------------------|
+| A100 40GB/80GB | 312 | 156 |
+| H100 | 1000 | 500 |
+| V100 | 125 | N/A |
+| RTX 3090 | 142 | N/A |
+| RTX 4090 | 330 | 165 |
+
+## Optimization Experiments
+
+### Compare torch.compile Impact
+
+```bash
+# Without compile
+python bench.py --compile=False
+# Example: 250ms/iter
+
+# With compile
+python bench.py --compile=True
+# Example: 135ms/iter (~45% speedup)
+```
+
+### Compare Data Types
+
+```bash
+# Float32
+python bench.py --dtype=float32
+# Example: 280ms/iter
+
+# Bfloat16
+python bench.py --dtype=bfloat16
+# Example: 135ms/iter (~2x speedup)
+
+# Float16
+python bench.py --dtype=float16
+# Example: 138ms/iter (similar to bfloat16)
+```
+
+### Batch Size Scaling
+
+```bash
+for bs in 4 8 12 16 20 24; do
+  echo "Batch size: $bs"
+  python bench.py --batch_size=$bs
+done
+```
+
+Find the largest batch size that fits in GPU memory for maximum throughput.
+
+## Memory Profiling
+
+### Peak Memory Usage
+
+Add to bench.py:
+
+```python
+import torch
+
+# After training loop
+print(f"Peak memory allocated: {torch.cuda.max_memory_allocated() / 1e9:.2f} GB")
+print(f"Peak memory reserved: {torch.cuda.max_memory_reserved() / 1e9:.2f} GB")
+```
+
+### Memory Breakdown
+
+From `transformer_sizing.ipynb` analysis:
+
+**For GPT-2 124M on A100 40GB:**
+- Parameters + optimizer buffers: ~1.5 GB (3.7%)
+- Activations (forward + backward): ~36 GB (90%)
+- Other overhead: ~2.5 GB (6.3%)
+
+## FLOP Counting
+
+### Theoretical FLOPs
+
+From `transformer_sizing.ipynb`:
+
+```python
+def flops_per_token(n_layer, n_head, n_embd, block_size, vocab_size):
+    N = # parameters
+    L, H, Q, T = n_layer, n_head, n_embd//n_head, block_size
+    
+    # Attention
+    attn_kqv = 2 * T * (n_embd * 3*n_embd)
+    attn_scores = 2 * T * T * n_embd  
+    attn_reduce = 2 * n_head * (T * T * Q)
+    attn_proj = 2 * T * (n_embd * n_embd)
+    
+    # MLP
+    mlp_ffw = 2 * T * (n_embd * 4*n_embd)
+    mlp_proj = 2 * T * (4*n_embd * n_embd)
+    
+    # Per block
+    block = attn_kqv + attn_scores + attn_reduce + attn_proj + mlp_ffw + mlp_proj
+    
+    # Transformer + output
+    transformer = n_layer * block
+    dense = 2 * T * (n_embd * vocab_size)
+    
+    return (transformer + dense) // T
+```
+
+### PaLM Approximation
+
+Simpler formula from PaLM paper:
+
+```python
+flops_per_token = 6*N + 12*L*H*Q*T
+```
+
+Where N is non-embedding parameters.
+
+## Multi-GPU Benchmarking
+
+### DDP Benchmark
+
+```bash
+torchrun --standalone --nproc_per_node=8 bench.py
+```
+
+**Expected scaling:**
+- Linear speedup with batch size (8x GPUs = 8x throughput)
+- Small efficiency loss from gradient synchronization (~5-10%)
+
+### Measure Communication Overhead
+
+```bash
+# Single GPU baseline
+python bench.py --batch_size=96
+
+# 8 GPU DDP (same total batch size)
+torchrun --standalone --nproc_per_node=8 bench.py --batch_size=12
+```
+
+Compare throughput to assess communication costs.
+
+## Reproducibility
+
+### Fixed Seed
+
+From `bench.py:16,24-25`:
+
+```python
+seed = 1337
+torch.manual_seed(seed)
+torch.cuda.manual_seed(seed)
+```
+
+Ensures reproducible results across runs.
+
+### Deterministic Operations
+
+For exact reproducibility:
+
+```python
+torch.backends.cudnn.deterministic = True
+torch.backends.cudnn.benchmark = False
+```
+
+Note: May reduce performance.
+
+## Common Issues
+
+### Out of Memory (OOM)
+
+**Solutions:**
+- Reduce `batch_size`
+- Reduce `block_size`
+- Enable gradient checkpointing (not in default implementation)
+- Use smaller model
+
+### Slow First Iteration
+
+**Expected:** First iteration includes:
+- CUDA context initialization
+- torch.compile compilation (~1 minute)
+- Memory allocation
+
+Burn-in phase (stage 0) handles this.
+
+### Low MFU
+
+**Possible causes:**
+- Small batch size (GPU underutilized)
+- Small model size (overhead dominates)
+- Data loading bottleneck (use `real_data=False` to test)
+- Old PyTorch version (< 2.0)
+- torch.compile disabled
+
+## Best Practices
+
+1. **Always run burn-in** before measuring (included by default)
+2. **Use real data** for realistic benchmarks
+3. **Test multiple batch sizes** to find optimal memory utilization
+4. **Compare against baselines** (e.g., official GPT-2 numbers)
+5. **Profile periodically** to identify new bottlenecks
+6. **Track MFU over time** as a key metric
+
+## Reference Benchmarks
+
+### GPT-2 124M (batch_size=12, A100 40GB)
+
+| Configuration | Time/Iter | MFU | Notes |
+|---------------|-----------|-----|-------|
+| Baseline (all opts) | 135ms | 37% | torch.compile + bfloat16 |
+| No compile | 250ms | 20% | Significant slowdown |
+| float32 | 280ms | 18% | Precision overhead |
+| float16 | 138ms | 36% | Similar to bfloat16 |
+| No TF32 | 165ms | 30% | Some slowdown |
+
+## Resources
+
+- [PyTorch Profiler Tutorial](https://pytorch.org/tutorials/intermediate/tensorboard_profiler_tutorial.html)
+- [PyTorch Profiler API](https://pytorch.org/docs/stable/profiler.html)
+- [PaLM Paper (MFU methodology)](https://arxiv.org/abs/2204.02311)
+- [Transformer FLOP Calculations](https://medium.com/@dzmitrybahdanau/the-flops-calculus-of-language-model-training-3b19c1f025e4)

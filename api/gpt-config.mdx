@@ -1,0 +1,149 @@
+---
+title: "GPTConfig"
+description: "Configuration dataclass for GPT model hyperparameters"
+---
+
+## Overview
+
+The `GPTConfig` dataclass holds all hyperparameters needed to instantiate a GPT model. It provides sensible defaults based on GPT-2 small (124M parameters).
+
+## Fields
+
+### `block_size`
+
+<ParamField path="block_size" type="int" default="1024">
+  Maximum sequence length (context window size). Determines the size of position embeddings and attention masks.
+</ParamField>
+
+### `vocab_size`
+
+<ParamField path="vocab_size" type="int" default="50304">
+  Size of the vocabulary. Default is GPT-2's vocab_size (50257) padded to the nearest multiple of 64 for efficiency.
+</ParamField>
+
+### `n_layer`
+
+<ParamField path="n_layer" type="int" default="12">
+  Number of transformer blocks (layers) in the model.
+</ParamField>
+
+### `n_head`
+
+<ParamField path="n_head" type="int" default="12">
+  Number of attention heads per transformer block. Must evenly divide `n_embd`.
+</ParamField>
+
+### `n_embd`
+
+<ParamField path="n_embd" type="int" default="768">
+  Embedding dimension. Size of token and position embeddings, and the hidden dimension throughout the model.
+</ParamField>
+
+### `dropout`
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout probability applied to embeddings, attention, and MLP layers. Set to 0.0 to disable dropout.
+</ParamField>
+
+### `bias`
+
+<ParamField path="bias" type="bool" default="True">
+  Whether to use bias terms in Linear and LayerNorm layers. GPT-2 uses `True`. Setting to `False` can be slightly faster and may improve performance.
+</ParamField>
+
+## Usage
+
+### Creating a Custom Configuration
+
+```python
+from model import GPTConfig, GPT
+
+# Use default GPT-2 small configuration
+config = GPTConfig()
+model = GPT(config)
+```
+
+### Customizing Hyperparameters
+
+```python
+# Create a smaller model for experimentation
+config = GPTConfig(
+    block_size=256,      # Shorter context window
+    vocab_size=10000,    # Smaller vocabulary
+    n_layer=6,           # Fewer layers
+    n_head=6,            # Fewer attention heads
+    n_embd=384,          # Smaller embedding dimension
+    dropout=0.1,         # Add dropout for regularization
+    bias=False           # Disable bias for efficiency
+)
+model = GPT(config)
+```
+
+## Preset Configurations
+
+Here are the configurations for standard GPT-2 model sizes:
+
+### GPT-2 Small (124M parameters)
+
+```python
+config = GPTConfig(
+    n_layer=12,
+    n_head=12,
+    n_embd=768,
+    block_size=1024,
+    vocab_size=50257,
+    bias=True
+)
+```
+
+### GPT-2 Medium (350M parameters)
+
+```python
+config = GPTConfig(
+    n_layer=24,
+    n_head=16,
+    n_embd=1024,
+    block_size=1024,
+    vocab_size=50257,
+    bias=True
+)
+```
+
+### GPT-2 Large (774M parameters)
+
+```python
+config = GPTConfig(
+    n_layer=36,
+    n_head=20,
+    n_embd=1280,
+    block_size=1024,
+    vocab_size=50257,
+    bias=True
+)
+```
+
+### GPT-2 XL (1558M parameters)
+
+```python
+config = GPTConfig(
+    n_layer=48,
+    n_head=25,
+    n_embd=1600,
+    block_size=1024,
+    vocab_size=50257,
+    bias=True
+)
+```
+
+## Configuration Constraints
+
+- `n_embd` must be divisible by `n_head` (each attention head gets `n_embd // n_head` dimensions)
+- `block_size` determines the maximum sequence length the model can process
+- `vocab_size` should match your tokenizer's vocabulary size
+
+## Performance Considerations
+
+- **Smaller `block_size`**: Reduces memory usage and speeds up training, but limits context
+- **`bias=False`**: Slightly faster and may improve performance on some tasks
+- **`dropout=0.0`**: Standard for large-scale training; increase for small datasets to prevent overfitting
+- **Padded `vocab_size`**: Padding to multiples of 64 improves GPU efficiency

@@ -1,0 +1,243 @@
+---
+title: "train.py"
+description: "Training script for GPT models with support for single GPU and distributed data parallel (DDP) training"
+---
+
+## Overview
+
+The `train.py` script is the main training script for nanoGPT models. It supports:
+- Single GPU training for debugging and small-scale experiments
+- Distributed Data Parallel (DDP) training across multiple GPUs and nodes
+- Training from scratch, resuming from checkpoints, or fine-tuning pretrained GPT-2 models
+- WandB logging for experiment tracking
+
+## Usage
+
+### Single GPU Training
+
+```bash
+python train.py --batch_size=32 --compile=False
+```
+
+### Distributed Training (4 GPUs, 1 Node)
+
+```bash
+torchrun --standalone --nproc_per_node=4 train.py
+```
+
+### Distributed Training (Multiple Nodes)
+
+```bash
+# Master node (IP: 123.456.123.456)
+torchrun --nproc_per_node=8 --nnodes=2 --node_rank=0 \
+  --master_addr=123.456.123.456 --master_port=1234 train.py
+
+# Worker node
+torchrun --nproc_per_node=8 --nnodes=2 --node_rank=1 \
+  --master_addr=123.456.123.456 --master_port=1234 train.py
+```
+
+<Note>
+If your cluster does not have Infiniband interconnect, prepend `NCCL_IB_DISABLE=1` to the command.
+</Note>
+
+## Configuration Parameters
+
+### I/O Parameters
+
+<ParamField path="out_dir" type="string" default="'out'">
+  Output directory for checkpoints and logs
+</ParamField>
+
+<ParamField path="eval_interval" type="int" default="2000">
+  Number of iterations between evaluations on train/val sets
+</ParamField>
+
+<ParamField path="log_interval" type="int" default="1">
+  Number of iterations between logging training metrics
+</ParamField>
+
+<ParamField path="eval_iters" type="int" default="200">
+  Number of batches to use for each evaluation to estimate loss
+</ParamField>
+
+<ParamField path="eval_only" type="bool" default="False">
+  If True, script exits right after the first evaluation (useful for testing)
+</ParamField>
+
+<ParamField path="always_save_checkpoint" type="bool" default="True">
+  If True, always save a checkpoint after each eval. If False, only save when validation loss improves
+</ParamField>
+
+<ParamField path="init_from" type="string" default="'scratch'">
+  Initialization mode:
+  - `'scratch'`: Initialize a new model from scratch
+  - `'resume'`: Resume training from a checkpoint in `out_dir`
+  - `'gpt2'`, `'gpt2-medium'`, `'gpt2-large'`, `'gpt2-xl'`: Initialize from OpenAI pretrained GPT-2 weights
+</ParamField>
+
+### WandB Logging
+
+<ParamField path="wandb_log" type="bool" default="False">
+  Enable Weights & Biases logging
+</ParamField>
+
+<ParamField path="wandb_project" type="string" default="'owt'">
+  WandB project name
+</ParamField>
+
+<ParamField path="wandb_run_name" type="string" default="'gpt2'">
+  WandB run name for this training session
+</ParamField>
+
+### Data Parameters
+
+<ParamField path="dataset" type="string" default="'openwebtext'">
+  Dataset name. Should correspond to a folder in `data/` containing `train.bin` and `val.bin` files
+</ParamField>
+
+<ParamField path="gradient_accumulation_steps" type="int" default="40">
+  Number of steps to accumulate gradients before performing an optimizer step. Used to simulate larger batch sizes. Default is 5 * 8 = 40
+</ParamField>
+
+<ParamField path="batch_size" type="int" default="12">
+  Micro-batch size. If gradient_accumulation_steps > 1, this is the per-GPU micro-batch size
+</ParamField>
+
+<ParamField path="block_size" type="int" default="1024">
+  Context length (maximum sequence length) for training
+</ParamField>
+
+### Model Architecture
+
+<ParamField path="n_layer" type="int" default="12">
+  Number of transformer layers (GPT-2 default: 12)
+</ParamField>
+
+<ParamField path="n_head" type="int" default="12">
+  Number of attention heads (GPT-2 default: 12)
+</ParamField>
+
+<ParamField path="n_embd" type="int" default="768">
+  Embedding dimension (GPT-2 default: 768)
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout probability. For pretraining, 0.0 is recommended. For fine-tuning, try 0.1 or higher
+</ParamField>
+
+<ParamField path="bias" type="bool" default="False">
+  Whether to use bias in LayerNorm and Linear layers
+</ParamField>
+
+### AdamW Optimizer
+
+<ParamField path="learning_rate" type="float" default="6e-4">
+  Maximum learning rate (used after warmup)
+</ParamField>
+
+<ParamField path="max_iters" type="int" default="600000">
+  Total number of training iterations
+</ParamField>
+
+<ParamField path="weight_decay" type="float" default="1e-1">
+  Weight decay coefficient for AdamW optimizer
+</ParamField>
+
+<ParamField path="beta1" type="float" default="0.9">
+  Adam beta1 parameter (exponential decay rate for first moment estimates)
+</ParamField>
+
+<ParamField path="beta2" type="float" default="0.95">
+  Adam beta2 parameter (exponential decay rate for second moment estimates)
+</ParamField>
+
+<ParamField path="grad_clip" type="float" default="1.0">
+  Gradient clipping threshold. Set to 0.0 to disable gradient clipping
+</ParamField>
+
+### Learning Rate Decay
+
+<ParamField path="decay_lr" type="bool" default="True">
+  Whether to use learning rate decay (cosine schedule with warmup)
+</ParamField>
+
+<ParamField path="warmup_iters" type="int" default="2000">
+  Number of warmup iterations for learning rate schedule
+</ParamField>
+
+<ParamField path="lr_decay_iters" type="int" default="600000">
+  Number of iterations for learning rate decay. Should be approximately equal to `max_iters` per Chinchilla scaling laws
+</ParamField>
+
+<ParamField path="min_lr" type="float" default="6e-5">
+  Minimum learning rate at the end of decay. Should be approximately `learning_rate / 10` per Chinchilla scaling laws
+</ParamField>
+
+### Distributed Training
+
+<ParamField path="backend" type="string" default="'nccl'">
+  Backend for distributed training. Options: `'nccl'`, `'gloo'`, etc.
+</ParamField>
+
+### System Parameters
+
+<ParamField path="device" type="string" default="'cuda'">
+  Device to use for training. Examples: `'cpu'`, `'cuda'`, `'cuda:0'`, `'cuda:1'`, or `'mps'` on MacBooks
+</ParamField>
+
+<ParamField path="dtype" type="string" default="'bfloat16' or 'float16'">
+  Data type for training:
+  - `'float32'`: Full precision (slower but more stable)
+  - `'bfloat16'`: Brain floating point (preferred if supported)
+  - `'float16'`: Half precision (automatically uses GradScaler)
+  
+  Default is `'bfloat16'` if CUDA is available and supports bf16, otherwise `'float16'`
+</ParamField>
+
+<ParamField path="compile" type="bool" default="True">
+  Use PyTorch 2.0 `torch.compile()` to optimize the model for faster training
+</ParamField>
+
+## Examples
+
+### Small Model for Debugging
+
+```bash
+python train.py --batch_size=8 --block_size=256 --n_layer=6 --n_head=6 \
+  --n_embd=384 --compile=False --eval_iters=20 --max_iters=1000
+```
+
+### Training GPT-2 124M from Scratch
+
+```bash
+python train.py --dataset=openwebtext
+```
+
+### Fine-tuning GPT-2 Medium
+
+```bash
+python train.py --init_from=gpt2-medium --dataset=shakespeare \
+  --dropout=0.2 --learning_rate=1e-4
+```
+
+### Resuming Training
+
+```bash
+python train.py --init_from=resume
+```
+
+### Training with WandB Logging
+
+```bash
+python train.py --wandb_log=True --wandb_project=my-project \
+  --wandb_run_name=gpt2-experiment-1
+```
+
+## Notes
+
+- The script uses `configurator.py` to parse command-line arguments, allowing you to override any parameter
+- Checkpoints are saved to `{out_dir}/ckpt.pt` and include model weights, optimizer state, and training metadata
+- The training loop uses gradient accumulation and mixed precision training for efficiency
+- Model FLOPs Utilization (MFU) is estimated and logged to help assess training efficiency
+- The learning rate schedule uses linear warmup followed by cosine decay

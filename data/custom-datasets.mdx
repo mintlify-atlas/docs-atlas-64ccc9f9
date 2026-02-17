@@ -1,0 +1,348 @@
+---
+title: Custom Dataset Preparation
+description: How to prepare your own datasets for training with nanoGPT
+---
+
+## Overview
+
+Preparing custom datasets for nanoGPT involves creating `train.bin` and `val.bin` files with tokenized data. You can follow the patterns from the included preparation scripts.
+
+## Quick Start
+
+Choose a preparation script as a template:
+
+- **Small text dataset (< 10MB)**: Use `data/shakespeare_char/prepare.py` or `data/shakespeare/prepare.py`
+- **Large text dataset (> 100MB)**: Use `data/openwebtext/prepare.py`
+
+## Character-Level Dataset
+
+Best for small datasets, specialized character sets, or learning purposes.
+
+### Template Script
+
+Based on `data/shakespeare_char/prepare.py`:
+
+```python
+import os
+import pickle
+import numpy as np
+
+# 1. Load your text data
+with open('your_data.txt', 'r') as f:
+    data = f.read()
+print(f"length of dataset in characters: {len(data):,}")
+
+# 2. Build character vocabulary
+chars = sorted(list(set(data)))
+vocab_size = len(chars)
+print(f"vocab size: {vocab_size:,}")
+print("unique characters:", ''.join(chars))
+
+# 3. Create encoder/decoder
+stoi = { ch:i for i,ch in enumerate(chars) }
+itos = { i:ch for i,ch in enumerate(chars) }
+
+def encode(s):
+    return [stoi[c] for c in s]
+
+def decode(l):
+    return ''.join([itos[i] for i in l])
+
+# 4. Train/validation split (90/10)
+n = len(data)
+train_data = data[:int(n*0.9)]
+val_data = data[int(n*0.9):]
+
+# 5. Encode to integers
+train_ids = encode(train_data)
+val_ids = encode(val_data)
+print(f"train has {len(train_ids):,} tokens")
+print(f"val has {len(val_ids):,} tokens")
+
+# 6. Save to binary files
+train_ids = np.array(train_ids, dtype=np.uint16)
+val_ids = np.array(val_ids, dtype=np.uint16)
+train_ids.tofile('train.bin')
+val_ids.tofile('val.bin')
+
+# 7. Save metadata
+meta = {
+    'vocab_size': vocab_size,
+    'itos': itos,
+    'stoi': stoi,
+}
+with open('meta.pkl', 'wb') as f:
+    pickle.dump(meta, f)
+
+print("\nDataset preparation complete!")
+print(f"Files created: train.bin, val.bin, meta.pkl")
+```
+
+### Steps
+
+1. **Place your text data** in a single `.txt` file
+2. **Create a directory** under `data/your_dataset/`
+3. **Save the script** as `data/your_dataset/prepare.py`
+4. **Run the script**: `python data/your_dataset/prepare.py`
+5. **Train**: `python train.py config/train_your_dataset.py`
+
+### Important Notes
+
+- Uses `np.uint16` dtype (max vocab size: 65,536)
+- Default 90/10 train/validation split
+- Saves `meta.pkl` for encoding/decoding during generation
+
+## BPE Dataset (Simple)
+
+Best for medium-sized datasets that fit in memory.
+
+### Template Script
+
+Based on `data/shakespeare/prepare.py`:
+
+```python
+import os
+import numpy as np
+import tiktoken
+
+# 1. Load your text data
+with open('your_data.txt', 'r', encoding='utf-8') as f:
+    data = f.read()
+
+# 2. Train/validation split (90/10)
+n = len(data)
+train_data = data[:int(n*0.9)]
+val_data = data[int(n*0.9):]
+
+# 3. Encode with tiktoken GPT-2 BPE
+enc = tiktoken.get_encoding("gpt2")
+train_ids = enc.encode_ordinary(train_data)
+val_ids = enc.encode_ordinary(val_data)
+print(f"train has {len(train_ids):,} tokens")
+print(f"val has {len(val_ids):,} tokens")
+
+# 4. Save to binary files
+train_ids = np.array(train_ids, dtype=np.uint16)
+val_ids = np.array(val_ids, dtype=np.uint16)
+train_ids.tofile('train.bin')
+val_ids.tofile('val.bin')
+
+print("\nDataset preparation complete!")
+print(f"Files created: train.bin, val.bin")
+```
+
+### Requirements
+
+```bash
+pip install tiktoken
+```
+
+### Important Notes
+
+- No `meta.pkl` needed (GPT-2 BPE is standard)
+- Uses GPT-2 vocabulary (50,257 tokens)
+- `encode_ordinary()` ignores special tokens
+- Compatible with GPT-2 pretrained models
+
+## BPE Dataset (Large-Scale)
+
+Best for datasets > 1GB or when using HuggingFace datasets.
+
+### Template Script
+
+Based on `data/openwebtext/prepare.py`:
+
+```python
+import os
+import numpy as np
+import tiktoken
+from tqdm import tqdm
+from datasets import load_dataset
+
+# Configuration
+num_proc = 8  # Parallel workers (~CPU cores / 2)
+
+enc = tiktoken.get_encoding("gpt2")
+
+if __name__ == '__main__':
+    # 1. Load dataset from HuggingFace
+    dataset = load_dataset("your_dataset_name", num_proc=num_proc)
+    
+    # 2. Create train/validation split
+    split_dataset = dataset["train"].train_test_split(
+        test_size=0.0005, 
+        seed=2357, 
+        shuffle=True
+    )
+    split_dataset['val'] = split_dataset.pop('test')
+    
+    # 3. Define tokenization function
+    def process(example):
+        ids = enc.encode_ordinary(example['text'])
+        ids.append(enc.eot_token)  # Add end-of-text token
+        out = {'ids': ids, 'len': len(ids)}
+        return out
+    
+    # 4. Tokenize in parallel
+    tokenized = split_dataset.map(
+        process,
+        remove_columns=['text'],
+        desc="tokenizing the splits",
+        num_proc=num_proc,
+    )
+    
+    # 5. Write to memory-mapped binary files
+    for split, dset in tokenized.items():
+        arr_len = np.sum(dset['len'], dtype=np.uint64)
+        filename = f'{split}.bin'
+        dtype = np.uint16
+        arr = np.memmap(filename, dtype=dtype, mode='w+', 
+                       shape=(arr_len,))
+        total_batches = 1024
+        
+        idx = 0
+        for batch_idx in tqdm(range(total_batches), 
+                             desc=f'writing {filename}'):
+            # Batch together samples for faster write
+            batch = dset.shard(
+                num_shards=total_batches, 
+                index=batch_idx, 
+                contiguous=True
+            ).with_format('numpy')
+            arr_batch = np.concatenate(batch['ids'])
+            # Write into mmap
+            arr[idx : idx + len(arr_batch)] = arr_batch
+            idx += len(arr_batch)
+        arr.flush()
+    
+    print("\nDataset preparation complete!")
+```
+
+### Requirements
+
+```bash
+pip install tiktoken datasets tqdm
+```
+
+### Key Features
+
+- **Parallel tokenization**: Uses multiple CPU cores (prepare.py:51-56)
+- **Memory-mapped files**: Handles datasets larger than RAM (prepare.py:63)
+- **Batched writing**: Efficient I/O for large datasets (prepare.py:67-73)
+- **End-of-text tokens**: Separates documents (prepare.py:45)
+
+### Memory Considerations
+
+From `data/openwebtext/prepare.py` comments:
+- OpenWebText: ~54GB in HuggingFace cache
+- Final `train.bin`: ~17GB
+- Uses memory mapping to avoid loading entire dataset
+
+## Custom Train Configuration
+
+Create `config/train_your_dataset.py`:
+
+```python
+# Dataset configuration
+dataset = 'your_dataset'
+out_dir = 'out-your_dataset'
+
+# Adjust based on your dataset size
+eval_interval = 250
+eval_iters = 200
+log_interval = 10
+
+# Model size (adjust based on data size)
+n_layer = 6
+n_head = 6
+n_embd = 384
+dropout = 0.2
+
+# Training
+batch_size = 64
+block_size = 256
+learning_rate = 1e-3
+max_iters = 5000
+
+# Use smaller model for smaller datasets
+compile = False  # Set to True for faster training (PyTorch 2.0+)
+```
+
+## Training on Custom Dataset
+
+```bash
+# Prepare data
+python data/your_dataset/prepare.py
+
+# Train
+python train.py config/train_your_dataset.py
+
+# Generate
+python sample.py --out_dir=out-your_dataset
+```
+
+## Data Directory Structure
+
+```
+data/
+└── your_dataset/
+    ├── prepare.py       # Preparation script
+    ├── input.txt        # Raw text data (optional)
+    ├── train.bin        # Training data (generated)
+    ├── val.bin          # Validation data (generated)
+    └── meta.pkl         # Metadata (character-level only)
+```
+
+## Validation Split Strategies
+
+### Random Split (Shakespeare)
+From `data/shakespeare_char/prepare.py:38-40`:
+```python
+n = len(data)
+train_data = data[:int(n*0.9)]
+val_data = data[int(n*0.9):]
+```
+
+### Shuffled Split (OpenWebText)
+From `data/openwebtext/prepare.py:26`:
+```python
+split_dataset = dataset["train"].train_test_split(
+    test_size=0.0005,  # 0.05% for validation
+    seed=2357, 
+    shuffle=True
+)
+```
+
+## Troubleshooting
+
+### Vocabulary Too Large for uint16
+If your character vocabulary > 65,536:
+```python
+train_ids = np.array(train_ids, dtype=np.uint32)
+val_ids = np.array(val_ids, dtype=np.uint32)
+```
+Also update the data loader in `train.py:120,122` to use `np.uint32`.
+
+### Out of Memory
+For large datasets:
+1. Use the memory-mapped approach from `openwebtext/prepare.py`
+2. Process in batches
+3. Increase `num_proc` for more parallelism
+
+### Special Characters
+For character-level tokenization with special characters:
+```python
+# Handle unicode properly
+with open('your_data.txt', 'r', encoding='utf-8') as f:
+    data = f.read()
+```
+
+## Next Steps
+
+After preparing your dataset:
+
+1. **Verify the data**: Check token counts and file sizes
+2. **Configure training**: Create a config file in `config/`
+3. **Start training**: Run `python train.py config/your_config.py`
+4. **Monitor progress**: Watch loss curves and validation metrics
+5. **Generate samples**: Test with `python sample.py`

@@ -1,0 +1,165 @@
+---
+title: "Installation"
+description: "Install nanoGPT and its dependencies"
+---
+
+## Prerequisites
+
+Before installing nanoGPT, ensure you have:
+- Python 3.8 or higher
+- pip package manager
+- (Optional) CUDA-compatible GPU for faster training
+
+## Installation Steps
+
+<Steps>
+  <Step title="Install Dependencies">
+    Install all required packages using pip:
+    
+    ```bash
+    pip install torch numpy transformers datasets tiktoken wandb tqdm
+    ```
+    
+    <Note>
+    For GPU support, make sure to install the CUDA-enabled version of PyTorch. Visit [pytorch.org](https://pytorch.org/get-started/locally/) to get the installation command for your specific system.
+    </Note>
+  </Step>
+  
+  <Step title="Clone the Repository">
+    Clone the nanoGPT repository from GitHub:
+    
+    ```bash
+    git clone https://github.com/karpathy/nanoGPT.git
+    cd nanoGPT
+    ```
+  </Step>
+  
+  <Step title="Verify Installation">
+    Test that everything is working by checking the Python imports:
+    
+    ```bash
+    python -c "import torch; import numpy; import transformers; print('All dependencies installed successfully!')"
+    ```
+  </Step>
+</Steps>
+
+## Dependencies Explained
+
+Here's what each dependency does:
+
+| Package | Purpose |
+|---------|----------|
+| **torch** | PyTorch deep learning framework |
+| **numpy** | Numerical computing library |
+| **transformers** | Hugging Face library to load GPT-2 checkpoints |
+| **datasets** | Hugging Face datasets (for OpenWebText, etc.) |
+| **tiktoken** | OpenAI's fast BPE tokenizer |
+| **wandb** | Weights & Biases for optional experiment logging |
+| **tqdm** | Progress bars for training |
+
+## Platform-Specific Setup
+
+### GPU (NVIDIA)
+
+For NVIDIA GPUs, ensure you have CUDA installed. PyTorch will automatically use CUDA if available.
+
+<Tip>
+Get the bleeding edge PyTorch nightly for better performance with `torch.compile()`. Select the nightly version when installing from [pytorch.org](https://pytorch.org/get-started/locally/).
+</Tip>
+
+**Verify GPU availability:**
+
+```bash
+python -c "import torch; print(f'CUDA available: {torch.cuda.is_available()}'); print(f'Device count: {torch.cuda.device_count()}')"
+```
+
+### Apple Silicon (M1/M2/M3)
+
+On Apple Silicon Macs with recent PyTorch versions, you can use the Metal Performance Shaders (MPS) backend for 2-3x faster training:
+
+```bash
+# When training, add --device=mps
+python train.py config/train_shakespeare_char.py --device=mps
+```
+
+<Note>
+Make sure you have a recent PyTorch version that supports MPS. Check the [PyTorch documentation](https://pytorch.org/get-started/locally/) for Mac installation instructions.
+</Note>
+
+**Verify MPS availability:**
+
+```bash
+python -c "import torch; print(f'MPS available: {torch.backends.mps.is_available()}')"
+```
+
+### CPU Only
+
+If you don't have a GPU, you can still train smaller models on CPU:
+
+```bash
+# When training, add --device=cpu --compile=False
+python train.py config/train_shakespeare_char.py --device=cpu --compile=False
+```
+
+<Warning>
+CPU training is significantly slower than GPU training. It's suitable for:
+- Testing and debugging
+- Training very small models
+- Systems without GPU access
+
+For production training, a GPU is highly recommended.
+</Warning>
+
+## PyTorch 2.0 and Compilation
+
+By default, nanoGPT uses PyTorch 2.0's `torch.compile()` feature, which can significantly speed up training (e.g., from ~250ms/iter to ~135ms/iter).
+
+### Disabling Compilation
+
+If you encounter issues with `torch.compile()` (e.g., on Windows or older systems), disable it:
+
+```bash
+python train.py --compile=False
+```
+
+<Tip>
+While disabling compilation will slow down training, it ensures compatibility across all platforms.
+</Tip>
+
+## Multi-GPU Setup
+
+For multi-GPU training using Distributed Data Parallel (DDP), no additional installation is required. PyTorch includes DDP out of the box.
+
+**Test multi-GPU availability:**
+
+```bash
+python -c "import torch; print(f'GPUs available: {torch.cuda.device_count()}')"
+```
+
+<Note>
+For multi-node training, ensure your cluster has proper networking setup. If you don't have Infiniband interconnect, you may need to set `NCCL_IB_DISABLE=1` when training.
+</Note>
+
+## Optional: Weights & Biases
+
+To enable experiment tracking with Weights & Biases:
+
+<Steps>
+  <Step title="Login to wandb">
+    ```bash
+    wandb login
+    ```
+  </Step>
+  
+  <Step title="Enable logging in training">
+    ```bash
+    python train.py --wandb_log=True --wandb_project=my-project
+    ```
+  </Step>
+</Steps>
+
+## Next Steps
+
+<Card title="Quick Start" icon="play" href="/quickstart">
+  Now that you have nanoGPT installed, let's train your first model!
+</Card>
